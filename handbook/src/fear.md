@@ -1,0 +1,29 @@
+# The fear and the facts
+
+December 2026 was a bad month for calm. On 2 December the White House's cyber office, the NSA and CISA said that American AI companies had disclosed discoveries that "impact the security of some cryptography currently in use." The next day Cloudflare moved its post-quantum deadline from 2029 to 2027, its CEO posted that people should assume anything using RSA or elliptic curves was affected, and bitcoin fell as much as 14% in a day. On 5 December Anthropic and OpenAI published a joint statement saying their models had found weaknesses that "are in the underlying mathematics and have always existed." On 8 December Cloudflare's CEO added that breaking Bitcoin "won't even require a quantum computer." All of this landed on top of a year of quantum headlines about Satoshi's coins. Here is what is actually known.
+
+## What has been shown about quantum computers
+
+No quantum computer has broken a real elliptic curve key. The largest claimed break on real hardware is a 15-bit key, which has 32,767 possible values. It won Project Eleven's Q-Day Prize in April 2026, and Yuval Adam then reported getting the same keys by replacing the quantum computer's output with random bytes. Before that the record was a 6-bit key. On the factoring side, Shor's algorithm has factored numbers up to about 35 on real hardware without circuits built from the known answer. Bitcoin's keys are 256 bits.
+
+What exists are resource estimates. Google Quantum AI's March 2026 paper puts a secp256k1 key at 1,200 to 1,450 logical qubits and fewer than half a million physical qubits at a 0.1% error rate, about nine minutes per key on a machine prepared in advance. Its December follow-up gets that to 21 seconds with thirteen machines networked together. These are careful estimates of a machine that hasn't been built. The best hardware today has around a hundred high-quality physical qubits, and Google's headline error-correction result keeps a single logical qubit alive in memory. Nobody knows when, or whether, a machine like the one in the estimates will exist. The forecasts are ranges and polls. Chaincode's report says "within the next decade," HRF's says "within the next five years" while calling the machines "years away," and the Global Risk Institute's survey of 26 experts calls one "quite possible (28-49%)" within ten years.
+
+## What has been said about AI
+
+The AI findings are real, but almost nothing about them is public. The agencies' statement and the labs' statement name no algorithm and no curve. Both say the findings are not an immediate threat. Neither says whether secp256k1 is affected. The methods are withheld. A cost of "hundreds of millions to billions of dollars" for an attack appears in press accounts of a New York Times report, and has not been published by either lab.
+
+Cryptographers are reading the same thin evidence and disagree. Writing on Delving Bitcoin on 12 December, real-or-random asked whether secp256k1 is affected and answered "We don't know for certain, but it is likely," reasoning that a weakness in 256-bit prime-field curves would be surprising to miss secp256k1. Others have pointed out that the guidance is consistent with a much faster classical attack that would still cost a nation-state's budget, and that this is speculation. Cloudflare's CEO gave no evidence for his posts.
+
+As of 12 December 2026, no attack on secp256k1 has been published or demonstrated, by quantum computer or otherwise, and no coin has been stolen by one. Some serious people think an undisclosed classical attack probably reaches it at very high cost. Nobody outside the labs and the agencies knows.
+
+## Satoshi's coins
+
+Headlines about a quantum computer draining "Satoshi's wallet" picture one key in front of a million bitcoin. Bitcoin never worked that way. The miner in Bitcoin 0.1 paid each block's 50 BTC reward to its own public key, `<key> OP_CHECKSIG`, and made a fresh key after every block it found. The coins usually attributed to Satoshi, about 1.1 million BTC by Sergio Lerner's estimate, are spread across roughly 22,000 block rewards and the same number of separate keys. The whole set of pay-to-public-key coins, a little over 1.7 million BTC by Google's count, sits behind tens of thousands of keys.
+
+Every one of those keys is its own computation. At Google's estimate of about nine minutes per key, a single machine working through 22,000 keys would need about 140 days of continuous running, on hardware that doesn't exist yet. For an undisclosed classical attack the cost per key isn't public, and some known attacks of that kind make later keys cheaper after a large first computation, so the number of keys is a real obstacle but not a guarantee.
+
+## Judging proposals on their merits
+
+Two things are true at once. Nothing has broken secp256k1, and the uncertainty about it grew this month. Fear handles that badly. It pushes toward whatever ships first, and toward permanent rules like fixed deadlines that cost holders coins whether or not the threat ever arrives.
+
+The better question for any proposal is what it does under each outcome. If secp256k1 never falls, what does it cost holders every day, and what does it take away? If it falls slowly, at nation-state cost per key, which coins are exposed? If it falls completely and instantly, which coins survive, and what does a holder have to have done in advance? QOP was designed against the last case, so the date of a break doesn't change its case. It costs 8.5 vB per everyday spend if the break never comes, and it asks no holder to move on anyone else's schedule. Every proposal in [The other proposals](landscape.md) can be put through the same three questions, with the numbers in [How it compares](comparison.md). Those answers are a sounder basis for choosing than the news of any one week.

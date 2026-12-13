@@ -1,0 +1,4 @@
+impl standard (standard): BIP340 verify 94.55 us | E spend hash type default 101.87 us = 1.08x | W single spend hash type default 606.52 us = 6.41x | script OP_CHECKSIGQOP single key 596.37 us = 6.31x
+impl sse4     (sse4(1way);sse41(4way)): BIP340 verify 94.02 us | E spend hash type default 101.05 us = 1.07x | W single spend hash type default 498.20 us = 5.30x | script OP_CHECKSIGQOP single key 507.19 us = 5.39x
+impl shani    (x86_shani(1way;2way)): BIP340 verify 88.67 us | E spend hash type default 93.17 us = 1.05x | W single spend hash type default 106.38 us = 1.20x | script OP_CHECKSIGQOP single key 105.72 us = 1.19x
+rc=0

@@ -1,0 +1,118 @@
+{
+ "addresses": [
+  {
+   "seed": "000102030405060708090a0b0c0d0e0f",
+   "path": "m/9000'/0'/0'/0'/0'",
+   "h": 2,
+   "E_pubkey": "02cf6bcd853b7e9248e82cee26da468243c923760e77897b9d167053d40a3bbfd6",
+   "W_content": "373795a7131f71612b3f83fb36def374439fcc48d571d700d6cc18ee88b59e95",
+   "q": "641ecdf4764c3aac7e740ae140884affc0402cb976349e1619ba3270d8eef623",
+   "address": "bc1rvs0vmarkfsa2cln5pts5pzz2llqyqt9ewc6fu9sehge8pk8w7c3s5exma5"
+  },
+  {
+   "seed": "000102030405060708090a0b0c0d0e0f",
+   "path": "m/9000'/0'/0'/0'/1'",
+   "h": 2,
+   "E_pubkey": "020d17b155c62bfb27ef7cd903ab77494df9f13e7aec887b68a57a93482b46fa95",
+   "W_content": "1f801f7d8c5947cb4d0bb43c592ed4b471741db1d8a09f69655e8201f844d90e",
+   "q": "d0c2002c2aab2d84f036942efaec33206e7de5e003ca977c46aabd4a9abe55e1",
+   "address": "bc1r6rpqqtp24vkcfupkjsh04mpnyph8me0qq09fwlzx42754x472hss5v55tn"
+  },
+  {
+   "seed": "000102030405060708090a0b0c0d0e0f",
+   "path": "m/9000'/0'/0'/1'/0'",
+   "h": 2,
+   "E_pubkey": "0366a3f3efe27ff849a82889107779e52da0ada7258486f324713865548fdc433c",
+   "W_content": "687f2d5751f365573ecd5bab0e3517143bd4aa7193379d3196d45f4bcd88de93",
+   "q": "0d31a20e445c598064b0790e06187414332447c931c1a39aaf9a28878d8af59f",
+   "address": "bc1rp5c6yrjyt3vcqe9s0y8qvxr5zsejg37fx8q68x40ng5g0rv27k0suks5gx"
+  },
+  {
+   "seed": "000102030405060708090a0b0c0d0e0f",
+   "path": "m/9000'/0'/0'/1'/1'",
+   "h": 2,
+   "E_pubkey": "0349c271892cac5d4f6a6bdc8eb7fd902cf726a1cc1d5d3724f8cd569763d10a42",
+   "W_content": "fb33de41c9951798657e20a2104ba99c9fa6b7719693b08742ddef8bc358a5a3",
+   "q": "f65f61f982a925bc9d656a20f0d59ddef3514a2662925e78749bb695cb02266c",
+   "address": "bc1r7e0kr7vz4yjme8t9dgs0p4vamme4zj3xv2f9u7r5nwmftjczyekqdpx7ul"
+  },
+  {
+   "seed": "000102030405060708090a0b0c0d0e0f",
+   "path": "m/9000'/1'/0'/0'/0'",
+   "h": 2,
+   "E_pubkey": "0237cd630979178f6a360571323915f53867707e91ee239a0534467f316ae63b8b",
+   "W_content": "5ba677b728b9bd3724c998714747c5962713a71ca75c115b8e94732ec0948fc3",
+   "q": "218bf1d9b4a5ee3dc71b673fc11d4deecf5be72a3049a84af355bf6ee14d6f08",
+   "address": "tb1ryx9lrkd55hhrm3cmvuluz82dam84hee2xpy6sjhn2klkac2dduyqtj9h5f"
+  },
+  {
+   "seed": "000102030405060708090a0b0c0d0e0f",
+   "path": "m/9000'/0'/0'/3'/0'",
+   "h": 0,
+   "E_pubkey": "03a1c54d8826aa01a914d7bce956c8fe242d14c1c873dac1a6ccb10218e56b79fb",
+   "W_content": "39d80b16981a0a20249e3ff6558b530aa4a987b61c1452e86c7e3f4ff6755ba6",
+   "q": "82332eb8dc2801789389ab727924ac02b16605fd71bb8861c39c7498d52f5cfa",
+   "address": "bc1rsgejawxu9qqh3yuf4de8jf9vq2ckvp0awxacscwrn36f34f0tnaqrdt4v7"
+  }
+ ],
+ "script_keys": [
+  {
+   "seed": "000102030405060708090a0b0c0d0e0f",
+   "path": "m/9000'/0'/0'/2'/0'",
+   "h": 0,
+   "pt": "ee08e82d77b23b7c470a7cd5f8101efc",
+   "C": "660ab9c7c58c65d036c9c30e3a68871322dc5e0b133dec8093438f0ffe2fa7bb",
+   "key": "ee08e82d77b23b7c470a7cd5f8101efc660ab9c7c58c65d036c9c30e3a68871322dc5e0b133dec8093438f0ffe2fa7bb"
+  },
+  {
+   "seed": "000102030405060708090a0b0c0d0e0f",
+   "path": "m/9000'/0'/0'/2'/1'",
+   "h": 0,
+   "pt": "0cc5e41024868342d8c6aa18d60fbd21",
+   "C": "f5f27b94c11b381333ca9917f4399bbfe42094a43bd8371311a605d9e27ed247",
+   "key": "0cc5e41024868342d8c6aa18d60fbd21f5f27b94c11b381333ca9917f4399bbfe42094a43bd8371311a605d9e27ed247"
+  },
+  {
+   "seed": "000102030405060708090a0b0c0d0e0f",
+   "path": "m/9000'/0'/0'/2'/0'",
+   "h": 2,
+   "pt": "575cb97498dd34422e88807133a43f5a",
+   "C": "e412ad4c8cd5b86a82c8ed6d209a1ec56f64fcd5249809139be7a600fce89129",
+   "key": "575cb97498dd34422e88807133a43f5ae412ad4c8cd5b86a82c8ed6d209a1ec56f64fcd5249809139be7a600fce89129",
+   "leaf_hashes": [
+    "8e7b03c4d4ea3ce881f534c4bb15ab24",
+    "c729975687ca3440798420ea0076ef37",
+    "1c870ec023c9c9190984c4b9f72610f2",
+    "fd73fc10f695aca17ad4ae759f526b0c"
+   ]
+  }
+ ],
+ "qoptr": {
+  "a": {
+   "descriptor": "qoptr({e(KEY),w(KEY)})",
+   "key_path": "m/9000'/0'/0'/0'/0'",
+   "q": "641ecdf4764c3aac7e740ae140884affc0402cb976349e1619ba3270d8eef623",
+   "address": "bc1rvs0vmarkfsa2cln5pts5pzz2llqyqt9ewc6fu9sehge8pk8w7c3s5exma5",
+   "equals_default_address": true
+  },
+  "b": {
+   "descriptor": "qoptr({e(KEY),qmulti(2,QK_A,QK_B)})",
+   "key_path": "m/9000'/0'/0'/0'/0'",
+   "E_leaf_hash": "d0291e575b2b981d02f2057e4a29a82de095a407595e2219ba4311ba71c21ca8",
+   "QK_A": {
+    "seed": "000102030405060708090a0b0c0d0e0f",
+    "path": "m/9000'/0'/0'/2'/0'",
+    "key": "ee08e82d77b23b7c470a7cd5f8101efc660ab9c7c58c65d036c9c30e3a68871322dc5e0b133dec8093438f0ffe2fa7bb"
+   },
+   "QK_B": {
+    "seed": "fffcf9f6f3f0edeae7e4e1dedbd8d5d2cfccc9c6c3c0bdbab7b4b1aeaba8a5a29f9c999693908d8a8784817e7b7875726f6c696663605d5a5754514e4b484542",
+    "path": "m/9000'/0'/0'/2'/0'",
+    "key": "f0a083453a86e01d35eaed7cd40899158e43914bc8dfd575a7347cdf27bf38c6096bd4514876f06dae73101357449762"
+   },
+   "script": "30ee08e82d77b23b7c470a7cd5f8101efc660ab9c7c58c65d036c9c30e3a68871322dc5e0b133dec8093438f0ffe2fa7bbbb6b30f0a083453a86e01d35eaed7cd40899158e43914bc8dfd575a7347cdf27bf38c6096bd4514876f06dae73101357449762bb6c936b6c529c",
+   "script_leaf_hash": "1bf4076969ca48ef4a6a8856ed3250c1009f2bf9dc07616709a8ed6bc4ed8b04",
+   "q": "161813697f18eaaab20e0acbb46a4c8e526a82315181ffe897891539f6828e96",
+   "address": "bc1rzcvpx6tlrr424vswpt9mg6jv3efx4q332xqll6yh3y2nna5z36tq4chwd3"
+  }
+ }
+}

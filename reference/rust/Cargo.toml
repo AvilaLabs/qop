@@ -1,0 +1,18 @@
+[package]
+name = "qop-verify"
+version = "0.1.0"
+edition = "2021"
+description = "Clean-room QOP (witness version 3) transaction verifier written from the specification"
+
+[lib]
+name = "qopv"
+path = "src/lib.rs"
+
+[[bin]]
+name = "qop-verify"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3

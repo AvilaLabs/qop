@@ -1,0 +1,20 @@
+[book]
+title = "QOP Handbook"
+authors = ["Avila Labs"]
+description = "Bitcoin's keys from the ground up, the quantum problem, today's proposals, and QOP."
+language = "en"
+src = "src"
+
+[build]
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+site-url = "/"
+
+[output.html.search]
+enable = true
+
+[output.html.playground]
+runnable = false
