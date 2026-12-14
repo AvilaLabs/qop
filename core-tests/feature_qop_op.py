@@ -46,14 +46,22 @@ class OpTest(BitcoinTestFramework):
     def run_test(self):
         K1, K2, K3 = ScriptKey(b"k1"), ScriptKey(b"k2"), ScriptKey(b"k3")
         KT = ScriptKey(b"kt", tree_h=4)
+        # a one-time key signs one message once: every scenario that signs has a key of its own, and the rejection cases sign
+        # with disposable keys (the rule they test fails before the key is compared)
+        KA, KB, KC, KH, KD = [ScriptKey(b"2of3 " + t) for t in (b"a", b"b", b"c")] + [ScriptKey(b"hybrid k"), ScriptKey(b"dup3 k")]
+        PK = {n: ScriptKey(b"pair " + n.encode()) for n in ("pair_same", "pair_f15", "pair_f16", "pair_f47")}
+        disp_n = [0]
+        def disp():
+            disp_n[0] += 1
+            return ScriptKey(b"disposable %d" % disp_n[0])
         x = th(b"hyb", b"x"); X = (x * G).to_bytes_xonly()
         scripts = {
             "single": CScript([K1.pub, CHK]),
             "tree": CScript([KT.pub, CHK]),
-            "2of3": CScript([K1.pub, CHK, OP_TOALTSTACK, K2.pub, CHK, OP_FROMALTSTACK, OP_ADD, OP_TOALTSTACK,
-                             K3.pub, CHK, OP_FROMALTSTACK, OP_ADD, OP_2, OP_NUMEQUAL]),
-            "hybrid": CScript([X, OP_CHECKSIGVERIFY, K2.pub, CHK]),
-            "dup3": CScript([OP_2DUP, K1.pub, CHK, OP_VERIFY, OP_2DUP, K1.pub, CHK, OP_VERIFY, K1.pub, CHK]),
+            "2of3": CScript([KA.pub, CHK, OP_TOALTSTACK, KB.pub, CHK, OP_FROMALTSTACK, OP_ADD, OP_TOALTSTACK,
+                             KC.pub, CHK, OP_FROMALTSTACK, OP_ADD, OP_2, OP_NUMEQUAL]),
+            "hybrid": CScript([X, OP_CHECKSIGVERIFY, KH.pub, CHK]),
+            "dup3": CScript([OP_2DUP, KD.pub, CHK, OP_VERIFY, OP_2DUP, KD.pub, CHK, OP_VERIFY, KD.pub, CHK]),
             "short": CScript([K1.pub[:47], CHK]),
             "tall": CScript([SparseScriptKey(b"tall", 24, 0x9a5c3e).pub, CHK]),
             "toolong": CScript([SparseScriptKey(b"toolong", 25, 7).pub, CHK]),
@@ -64,8 +72,8 @@ class OpTest(BitcoinTestFramework):
         def flip(b, i):
             b = bytearray(b); b[i] ^= 1; return bytes(b)
         # one signature checked against K, then against K' (bip/qop-scripts.md cache digest must cover all 48 key bytes)
-        for kname, k2 in [("pair_same", K1.pub), ("pair_f15", flip(K1.pub, 15)), ("pair_f16", flip(K1.pub, 16)), ("pair_f47", flip(K1.pub, 47))]:
-            scripts[kname] = CScript([OP_2DUP, K1.pub, CHK, OP_VERIFY, k2, CHK, OP_NIP])
+        for kname, k2 in [("pair_same", PK["pair_same"].pub), ("pair_f15", flip(PK["pair_f15"].pub, 15)), ("pair_f16", flip(PK["pair_f16"].pub, 16)), ("pair_f47", flip(PK["pair_f47"].pub, 47))]:
+            scripts[kname] = CScript([OP_2DUP, PK[kname].pub, CHK, OP_VERIFY, k2, CHK, OP_NIP])
         sib = {k: os.urandom(32) for k in scripts}
         spk = {k: program_spk(branch(leaf_hash(LEAF_TS, bytes(s)), sib[k])) for k, s in scripts.items()}
         coins = {k: [self.fund(spk[k]) for _ in range(3)] for k in scripts}
@@ -90,19 +98,19 @@ class OpTest(BitcoinTestFramework):
         self.check(r1[0] and sized(t1) == 130.0, f"(1) single key in a script: {sized(t1):.2f} vB (prediction 130.00), mined {r1}")
         t2 = spend("tree", lambda m: KT.sig_path(m, j=9)); r2 = self.mine(t2)
         self.check(r2[0] and sized(t2) == 147.0, f"(2) tree key h=4, j=9: {sized(t2):.2f} vB (prediction 147.00), mined {r2}")
-        t3 = spend("2of3", lambda m: [b"", b""] + K2.sig_path(m) + K1.sig_path(m)); r3 = self.mine(t3)
+        t3 = spend("2of3", lambda m: [b"", b""] + KB.sig_path(m) + KA.sig_path(m)); r3 = self.mine(t3)
         self.check(r3[0] and sized(t3) == 225.0, f"(3) 2-of-3, keys 1 and 2: {sized(t3):.2f} vB (prediction 225.00), mined {r3}")
-        t4 = spend("hybrid", lambda m: K2.sig_path(m) + [sign_schnorr(x.to_bytes(32, "big"), m)]); r4 = self.mine(t4)
+        t4 = spend("hybrid", lambda m: KH.sig_path(m) + [sign_schnorr(x.to_bytes(32, "big"), m)]); r4 = self.mine(t4)
         self.check(r4[0] and sized(t4) == 154.75, f"(4) hybrid Schnorr + QOP: {sized(t4):.2f} vB (prediction 154.75), mined {r4}")
 
         def wrong_key(m):
-            return K2.sig_path(m)                     # K2's signature against K1's key
+            return disp().sig_path(m)                 # another key's signature against K1's key
         def txwide(m):
-            return K1.sig_path(m, 0x04)
+            return disp().sig_path(m, 0x04)
         rej = [("wrong key", self.accept(spend("single", wrong_key, 1)), "QOP one-time signature invalid"),
                ("hash type 0x04 in a script", self.accept(spend("single", txwide, 1)), "QOP one-time signature invalid"),
-               ("47-byte pubkey", self.accept(spend("short", lambda m: K1.sig_path(m))), "QOP one-time signature invalid"),
-               ("one signature checked 3 times", self.accept(spend("dup3", lambda m: K1.sig_path(m))), "signature validation relative to witness weight"),
+               ("47-byte pubkey", self.accept(spend("short", lambda m: disp().sig_path(m))), "QOP one-time signature invalid"),
+               ("one signature checked 3 times", self.accept(spend("dup3", lambda m: KD.sig_path(m))), "signature validation relative to witness weight"),
                ("2-of-3 with no signatures", self.accept(spend("2of3", lambda m: [b""] * 6, 1)), "")]
         self.check(all((not r[0]) and w.lower() in r[1].lower() for _, r, w in rej), "(5) rejected: " + "; ".join(f"{n} ({r[1]})" for n, r, _ in rej))
 
@@ -121,7 +129,8 @@ class OpTest(BitcoinTestFramework):
                    f"(7) opcode tree h=24 (388-byte path): {sized(t7):.2f} vB (prediction 227.50), mined {r7}")
         long_key = SparseScriptKey(b"toolong", 25, 7)
         r8 = self.accept(spend("toolong", lambda m: long_key.sig_path(m)))
-        r8c = self.mine(spend("toolong", lambda m: long_key.sig_path(m), 1))
+        disp_long = SparseScriptKey(b"toolong disposable", 25, 7)       # the path is refused before any key is compared
+        r8c = self.mine(spend("toolong", lambda m: disp_long.sig_path(m), 1))
         self.check((not r8[0]) and "bad-witness-nonstandard" in r8[1] and (not r8c[0]) and "wrong shape" in r8c[1],
                    f"(8) h=25 path (404 bytes) rejected by policy ({r8[1]}) and by consensus ({r8c[1][:90]})")
 
@@ -129,9 +138,9 @@ class OpTest(BitcoinTestFramework):
         tw = new_tx([wsh_coin], 30_000); tw.wit.vtxinwit[0].scriptWitness.stack = [b"", b"", bytes(48), bytes(wsh_script)]
         r9 = [("47-byte key, empty signature, then OP_NOT", self.mine(spend("short_not", lambda m: [b"", b""])), "QOP one-time signature invalid"),
               ("49-byte key, empty signature, then OP_NOT", self.mine(spend("long_not", lambda m: [b"", b""])), "QOP one-time signature invalid"),
-              ("0x04 on a signature over the all-zero message", self.mine(spend("single", lambda m: K1.sig_path(bytes(32), 0x04), 2)),
+              ("0x04 on a signature over the all-zero message", self.mine(spend("single", lambda m: disp().sig_path(bytes(32), 0x04), 2)),
                "QOP one-time signature invalid"),
-              ("two stack items under the opcode", self.mine(spend("single", lambda m: K1.sig_path(m)[:1], 2)),
+              ("two stack items under the opcode", self.mine(spend("single", lambda m: disp().sig_path(m)[:1], 2)),
                "Operation not valid with the current stack size"),
               ("0xbb executed in a P2WSH script", self.mine(tw), "Opcode missing or not understood")]
         self.check(all((not r[0]) and w in r[1] for _, r, w in r9), "(9) consensus rejects with the expected error: " + "; ".join(f"{n} ({r[1][:90]})" for n, r, _ in r9))
@@ -141,7 +150,7 @@ class OpTest(BitcoinTestFramework):
             return len(ser_compact_size(len(stack))) + sum(len(ser_string(x)) for x in stack) + 50
         def padded(name, coin_i, target=None, pad=200):
             def items(m):
-                sp = K1.sig_path(m)
+                sp = PK[name].sig_path(m)
                 if target is None:
                     return [bytes(pad)] + sp
                 base = budget([b""] + sp + [bytes(scripts[name]), bytes([LEAF_TS | 1]) + sib[name]])   # with an empty pad item
@@ -149,7 +158,7 @@ class OpTest(BitcoinTestFramework):
             return spend(name, items, coin_i)
         def bud(tx):
             return budget(tx.wit.vtxinwit[0].scriptWitness.stack)
-        t630, t629 = padded("pair_same", 0, 630), padded("pair_same", 1, 629)
+        t630, t629 = padded("pair_same", 0, 630), padded("pair_same", 0, 629)     # one coin: the same message, the same signature
         r630, r629 = self.accept(t630), self.accept(t629)
         self.check(bud(t630) == 630 and r630[0] and bud(t629) == 629 and (not r629[0]) and "relative to witness weight" in r629[1],
                    f"(10a) two opcode checks (630 units): budget exactly 630 accepted ({r630}), 629 rejected ({r629[1]})")

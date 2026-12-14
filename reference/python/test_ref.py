@@ -9,7 +9,9 @@ import os
 
 from qop_ref import (Tx, TxIn, TxOut, parse_tx, serialize_tx, validate_tx, message_for,
                       split_annex, script_ops, Fail, is_v, leaf_hash, branch_hash, N, sha256, bip341_sighash)
-from qop_sign import Address, ScriptKey, SparseScriptKey, bip340_sign, bip340_xonly, e_pubkey, sign_e, sign_w, w_material
+from qop_ref import sib_hash, be32
+from qop_sign import (Address, ScriptKey, SparseScriptKey, bip340_sign, bip340_xonly, e_leaf_for, e_pubkey, sign_e,
+                      sign_w, w_material, tree_path, tree_content)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VEC = os.path.join(HERE, "..", "..", "vectors")
@@ -17,7 +19,10 @@ VEC = os.path.join(HERE, "..", "..", "vectors")
 ADDR_A = Address(0x1111, b"seed-A")
 ADDR_B = Address(0x2222, b"seed-B")
 ADDR_T1 = Address(0x3333, b"seed-T1", 1)
+ADDR_T2 = Address(0x3434, b"seed-T2", 2)
 ADDR_T3 = Address(0x4444, b"seed-T3", 3)
+FAR = 10 ** 7             # height of a spending block that no horizon in these vectors reaches
+B0 = 1000                 # activation height of these vectors; day t has horizon B0 + 144 t (spec section 5)
 
 results = []   # (name, ok, detail)
 vectors = []          # part 1 only
@@ -67,13 +72,13 @@ def matches(res, valid, inputs, tx_rule, reason):
     return ok
 
 
-def record(target, name, raw, spent, res):
-    target.append({"name": name, "tx": raw.hex(),
-                   "spent_outputs": [{"amount": a, "script_pubkey": s.hex()} for a, s in spent],
+def record(target, name, raw, spent, res, heights, block_height):
+    target.append({"name": name, "tx": raw.hex(), "block_height": block_height,
+                   "spent_outputs": [{"amount": a, "script_pubkey": s.hex(), "height": hh} for (a, s), hh in zip(spent, heights)],
                    "expected": res})
 
 
-def check(name, tx, spent, valid, inputs, tx_rule="ok", reason=None, scripts_expect=None):
+def check(name, tx, spent, valid, inputs, tx_rule="ok", reason=None, scripts_expect=None, heights=None, block_height=None):
     """Round-trip the tx through serialization, validate, compare to expectation.
 
     A case without OP_CHECKSIGQOP goes to vectors.json, evaluated with part 2 off and asserted identical with it on.
@@ -82,32 +87,49 @@ def check(name, tx, spent, valid, inputs, tx_rule="ok", reason=None, scripts_exp
     part 2, and the same tx is recorded in both files."""
     raw = serialize_tx(tx)
     ptx = parse_tx(raw)
+    heights = heights or [1] * len(spent)          # creation height of each spent coin; old coins unless a case says otherwise
+    if block_height is None:
+        block_height = FAR                         # height of the spending block; far above every horizon unless a case says otherwise
     if scripts_expect is not None:
-        res = validate_tx(ptx, spent, scripts=False)
-        res2 = validate_tx(ptx, spent, scripts=True)
+        res = validate_tx(ptx, spent, scripts=False, heights=heights, b0=B0, block_height=block_height)
+        res2 = validate_tx(ptx, spent, scripts=True, heights=heights, b0=B0, block_height=block_height)
         ok = matches(res, valid, inputs, tx_rule, reason) and matches(res2, *scripts_expect)
-        record(vectors, name, raw, spent, res)
-        record(vectors_scripts, name + " (OP_CHECKSIGQOP active)", raw, spent, res2)
+        record(vectors, name, raw, spent, res, heights, block_height)
+        record(vectors_scripts, name + " (OP_CHECKSIGQOP active)", raw, spent, res2, heights, block_height)
         results.append((name, ok, (res, res2)))
         shown = (res, res2)
     elif uses_qop_op(ptx, spent):
-        res = validate_tx(ptx, spent, scripts=True)
+        res = validate_tx(ptx, spent, scripts=True, heights=heights, b0=B0, block_height=block_height)
         ok = matches(res, valid, inputs, tx_rule, reason)
-        record(vectors_scripts, name, raw, spent, res)
+        record(vectors_scripts, name, raw, spent, res, heights, block_height)
         results.append((name, ok, res))
         shown = res
     else:
-        res = validate_tx(ptx, spent, scripts=False)
-        ok = matches(res, valid, inputs, tx_rule, reason) and res == validate_tx(ptx, spent, scripts=True)
-        record(vectors, name, raw, spent, res)
+        res = validate_tx(ptx, spent, scripts=False, heights=heights, b0=B0, block_height=block_height)
+        ok = matches(res, valid, inputs, tx_rule, reason) and res == validate_tx(ptx, spent, scripts=True, heights=heights, b0=B0, block_height=block_height)
+        record(vectors, name, raw, spent, res, heights, block_height)
         results.append((name, ok, res))
         shown = res
     print(("PASS " if ok else "FAIL ") + name + ("" if ok else "  -> %r" % (shown,)))
     return tx
 
 
+_W_CLONES = {}
+
+
+def fresh_w(addr, *key):
+    """A W key signs one message once: each distinct (address, request) gets its own copy of the address, with new seeds. The same
+    request returns the same copy, so a rebuilt transaction carries the identical signature."""
+    k = (id(addr),) + key
+    if k not in _W_CLONES:
+        _W_CLONES[k] = Address(addr.sk, addr.seed + b"|clone%d" % len(_W_CLONES), addr.h, addr.cert)
+    return _W_CLONES[k]
+
+
 def single(addr, kind, ht=0x00, j=0, nth_valid=0, annex=None, amount=50000):
-    """One-input tx spending addr through leaf kind ('E' or 'W')."""
+    """One-input tx spending addr through leaf kind ('E' or 'W'). A W spend uses a fresh copy of addr (see fresh_w)."""
+    if kind == "W":
+        addr = fresh_w(addr, ht, j, nth_valid, annex, amount)
     tx = new_tx(1)
     spent = [(amount, addr.spk)]
     if annex is not None:
@@ -140,9 +162,9 @@ def run():
     # ---- W spends
     for ht, nm in ((0x00, "default"), (0x01, "0x01"), (0x81, "0x81")):
         tx, sp = single(ADDR_A, "W", ht)
-        check("W single spend hash type %s" % nm, tx, sp, True, ["ok"])
-    for addr, jj, nm in ((ADDR_T1, 0, "h=1 j=0"), (ADDR_T1, 1, "h=1 j=1"),
-                         (ADDR_T3, 5, "h=3 j=5"), (ADDR_T3, 0, "h=3 j=0"), (ADDR_T3, 7, "h=3 j=7")):
+        check("W tree spend (h=1, position 0) hash type %s" % nm, tx, sp, True, ["ok"])
+    for addr, jj, nm in ((ADDR_T1, 0, "h=1 j=0"), (ADDR_T3, 5, "h=3 j=5"), (ADDR_T3, 0, "h=3 j=0"),
+                         (ADDR_T3, 6, "h=3 j=6, the last ordinary position")):
         tx, sp = single(addr, "W", 0x00, j=jj)
         check("W tree spend %s" % nm, tx, sp, True, ["ok"])
     tx, sp = single(ADDR_A, "W", 0x00, nth_valid=1)
@@ -173,6 +195,10 @@ def run():
 
     # ---- transaction-wide
     def build_tw(plan, annex_on=None):
+        # a W lead signs one message once: give each W lead of this plan its own copy of the address (followers share it)
+        key = repr([(x[0], id(x[1]), x[2] if len(x) > 2 else None) for x in plan])
+        cl = {id(x[1]): fresh_w(x[1], "tw", annex_on, key) for x in plan if x[0] == "lead" and x[2] == "W"}
+        plan = [(x[0], cl.get(id(x[1]), x[1])) + tuple(x[2:]) for x in plan]
         n = len(plan)
         tx = new_tx(n)
         sp = [(30000 + 1000 * i, p[1].spk) for i, p in enumerate(plan)]
@@ -222,20 +248,20 @@ def run():
           False, ["fail"], "ok", "salt")
     check("W flipped rho", wit_edit(tx, 0, lambda s: flip(s, 2)), sp, False, ["fail"], "ok")
     check("W wrong ctr", wit_edit(tx, 0, lambda s: flip(s, 9, 0x10)), sp, False, ["fail"], "ok")
-    check("W wrong sibling", wit_edit(tx, 1, lambda c: flip(c, 5)), sp, False, ["fail"], "ok")
+    check("W wrong sibling", wit_edit(tx, 2, lambda c: flip(c, 5)), sp, False, ["fail"], "ok")
     # An extra sibling changes ps (spec 3.2 seeds from every sibling), so the digits fail before the commitment.
-    check("W control block too long", wit_edit(tx, 1, lambda c: c + b"\x00" * 32), sp,
+    check("W control block too long", wit_edit(tx, 2, lambda c: c + b"\x00" * 32), sp,
           False, ["fail"], "ok", "digit sum")
-    check("W control block wrong length (+1 byte)", wit_edit(tx, 1, lambda c: c + b"\x00"), sp,
+    check("W control block wrong length (+1 byte)", wit_edit(tx, 2, lambda c: c + b"\x00"), sp,
           False, ["fail"], "ok", "length")
-    check("W control block too short (empty path)", wit_edit(tx, 1, lambda c: c[:1]), sp,
+    check("W control block too short (empty path)", wit_edit(tx, 2, lambda c: c[:1]), sp,
           False, ["fail"], "ok", "m = 0")
-    check("W control byte low bit clear", wit_edit(tx, 1, lambda c: flip(c, 0)), sp,
+    check("W control byte low bit clear", wit_edit(tx, 2, lambda c: flip(c, 0)), sp,
           False, ["fail"], "ok", "low bit")
     check("W 65-byte signature with hash type 0x00", wit_edit(tx, 0, lambda s: s + b"\x00"), sp,
           False, ["fail"], "ok", "0x00")
-    check("W single stack with extra item", mutated(tx, lambda t: t.witnesses[0].insert(1, b"\x01" * 33)),
-          sp, False, ["fail"], "ok")
+    check("W tree stack with extra item", mutated(tx, lambda t: t.witnesses[0].insert(1, b"\x01" * 33)),
+          sp, False, ["fail"], "ok", "stack items")
 
     ttx, tsp = single(ADDR_T3, "W", j=5)
     # another index changes ps_j, so the digit sum fails before the commitment is reached
@@ -255,8 +281,8 @@ def run():
           ["fail"], "ok", "path length")
     check("W tree h=25 path (too long)", wit_edit(ttx, 1, lambda p: p[:4] + b"\x11" * (16 * 25)), tsp,
           False, ["fail"], "ok", "height")
-    check("W tree path missing (single form on tree address)", mutated(ttx, lambda t: t.witnesses[0].pop(1)),
-          tsp, False, ["fail"], "ok", "digit sum")   # single form uses ps = pt, not ps_j
+    check("W single form now fails (tree path missing)", mutated(ttx, lambda t: t.witnesses[0].pop(1)),
+          tsp, False, ["fail"], "ok", "stack items")
 
     etx, esp = single(ADDR_A, "E")
     check("E wrong sibling", wit_edit(etx, 1, lambda c: flip(c, 7)), esp, False, ["fail"], "ok")
@@ -335,18 +361,25 @@ def run():
     check("script 2-of-3 all signatures empty", tx, sp, False, ["fail"], "ok", "single true item")
 
     sk_s = 0x5555
-    scr_mix = push(bip340_xonly(sk_s)) + b"\xad" + push(ks.pubkey) + CSW
-    tx, sp = script_spend(scr_mix, lambda m: [ks.sign(m)[0], b"", bip340_sign(sk_s, m)])
+    kmx = ScriptKey(b"script-seed-mix", b"\x11" * 16)
+    scr_mix = push(bip340_xonly(sk_s)) + b"\xad" + push(kmx.pubkey) + CSW
+    tx, sp = script_spend(scr_mix, lambda m: [kmx.sign(m)[0], b"", bip340_sign(sk_s, m)])
     check("script Schnorr CHECKSIGVERIFY then OP_CHECKSIGQOP", tx, sp, True, ["ok"])
 
     tx, sp = script_spend(scr1, lambda m: list(ks_other.sign(m)))
     check("script OP_CHECKSIGQOP wrong key", tx, sp, False, ["fail"], "ok", "key mismatch")
-    tx, sp = script_spend(scr1, lambda m: [ks.sign(m, 0x04)[0], b""])
+    def kfresh(tag):
+        """A script key that has signed nothing: a key signs one message once, so each case below that signs gets its own."""
+        return ScriptKey(b"script-seed-" + tag, b"\x11" * 16)
+    k04 = kfresh(b"04")
+    tx, sp = script_spend(push(k04.pubkey) + CSW, lambda m: [k04.sign(m, 0x04)[0], b""])
     check("script OP_CHECKSIGQOP hash type 0x04", tx, sp, False, ["fail"], "ok", "0x04")
-    tx, sp = script_spend(push(ks.pubkey[:47]) + CSW, lambda m: list(ks.sign(m)))
+    k47 = kfresh(b"47")
+    tx, sp = script_spend(push(k47.pubkey[:47]) + CSW, lambda m: list(k47.sign(m)))
     check("script OP_CHECKSIGQOP 47-byte pubkey", tx, sp, False, ["fail"], "ok", "48 bytes")
-    twice = (b"\x6e" + push(ks.pubkey) + CSW + b"\x69") * 2 + push(ks.pubkey) + CSW
-    tx, sp = script_spend(twice, lambda m: list(ks.sign(m)))
+    ktw = kfresh(b"twice")
+    twice = (b"\x6e" + push(ktw.pubkey) + CSW + b"\x69") * 2 + push(ktw.pubkey) + CSW
+    tx, sp = script_spend(twice, lambda m: list(ktw.sign(m)))
     check("script one signature checked three times via OP_2DUP", tx, sp, False, ["fail"], "ok",
           "budget")
     tx, sp = bad_t
@@ -378,31 +411,42 @@ def run():
     # ---- shapes from the mutation run: each has a genuine commitment or signature, so only
     # the rule under test can reject it
     sk_d = 0x6666
-    e_leaf_d = leaf_hash(0xE2, e_pubkey(sk_d))
+    kappa_d = b"\x07" * 16
+    e_leaf_d = e_leaf_for(e_pubkey(sk_d), kappa_d)
     def deep_e(depth):
         sibs = [sha256(b"deep sibling" + bytes([depth]) + i.to_bytes(2, "big")) for i in range(depth)]
         k = e_leaf_d
         for sb in sibs:
             k = branch_hash(k, sb)
-        c = bytes([0xE3]) + b"".join(sibs)
+        c = bytes([0xE3]) + kappa_d + b"".join(sibs)             # tree form, 17 + 32 d bytes
         tx = new_tx(1); sp = [(70000, b"\x53\x20" + k)]
-        tx.witnesses[0] = [sign_e(sk_d, c, m_of(tx, sp, 0, 0)), c]
+        sig = sign_e(sk_d, c, m_of(tx, sp, 0, 0)) if depth <= 127 else b"\x01" * 64
+        tx.witnesses[0] = [sig, c]
         return tx, sp
+    tx, sp = deep_e(127)
+    check("E leaf at tree-form depth 127", tx, sp, True, ["ok"])
     tx, sp = deep_e(128)
-    check("E leaf at depth 128", tx, sp, True, ["ok"])
+    check("E leaf at tree-form depth 128 with a matching commitment", tx, sp, False, ["fail"], "ok", "control block bad length")
     tx, sp = deep_e(129)
     check("E leaf at depth 129 with a matching commitment", tx, sp, False, ["fail"], "ok", "control block bad length")
     c0 = b"\xE5"
     k0 = w_material(b"depth-zero-W", c0)["K"]
     tx = new_tx(1); sp = [(70000, b"\x53\x20" + leaf_hash(0xE4, k0))]
     tx.witnesses[0] = [sign_w(b"depth-zero-W", c0, m_of(tx, sp, 0, 0), 0x00, None, 0), c0]
-    check("W leaf at depth 0 with a matching commitment", tx, sp, False, ["fail"], "ok", "m = 0")
+    check("W leaf at depth 0 with a matching commitment (single form)", tx, sp, False, ["fail"], "ok", "stack items")
+    tx.witnesses[0] = [b"\x00" * 266, be32(0) + b"\x00" * 16, c0]
+    check("W tree form at depth 0", tx, sp, False, ["fail"], "ok", "m = 0")
 
     tx, sp = single(ADDR_A, "E", 0x01)
     check("E 66-byte signature, hash type byte doubled", wit_edit(tx, 0, lambda s: s + s[-1:]), sp, False, ["fail"], "ok")
     tx, sp = single(ADDR_A, "W", 0x01)
     check("W 268-byte signature, hash type byte doubled", wit_edit(tx, 0, lambda s: s + s[-1:]), sp, False, ["fail"], "ok")
-    check("W single form with two extra items", mutated(tx, lambda t: t.witnesses[0].__setitem__(slice(1, 1), [b"\x01", b"\x01"])), sp, False, ["fail"], "ok")
+    check("W tree form with two extra items", mutated(tx, lambda t: t.witnesses[0].__setitem__(slice(1, 1), [b"\x01", b"\x01"])), sp, False, ["fail"], "ok", "stack items")
+    s0 = Address(0x5501, b"seed-single-w", 0)          # a single-key W address (the form is gone)
+    tx, sp = single(s0, "W")
+    check("W single form with a matching commitment", tx, sp, False, ["fail"], "ok", "stack items")
+    tx, sp = single(s0, "W", 0x04)
+    check("W single form with hash type 0x04", tx, sp, False, ["fail"], "ok", "stack items")
     check("E R_x with no curve point (x = 5)", wit_edit(etx, 0, lambda s: (5).to_bytes(32, "big") + s[32:]), esp, False, ["fail"], "ok")
     check("E R_x not below p (2^256 - 1)", wit_edit(etx, 0, lambda s: b"\xff" * 32 + s[32:]), esp, False, ["fail"], "ok")
 
@@ -416,7 +460,8 @@ def run():
     check("E signature whose recovered key is the point at infinity",
           wit_edit(etx, 0, lambda s: R_inf[0].to_bytes(32, "big") + k_inf.to_bytes(32, "big")), esp, False, ["fail"], "ok", "infinity")
 
-    tx, sp = script_spend(scr1, lambda m: [ks.sign(b"\x00" * 32, 0x04)[0], b""])
+    kz = kfresh(b"zero")
+    tx, sp = script_spend(push(kz.pubkey) + CSW, lambda m: [kz.sign(b"\x00" * 32, 0x04)[0], b""])
     check("script OP_CHECKSIGQOP 0x04 on a signature over the all-zero message", tx, sp, False, ["fail"], "ok", "0x04")
     tx, sp = script_spend(scr1, lambda m: [ks.sign(m)[0]])
     check("script OP_CHECKSIGQOP with two stack items", tx, sp, False, ["fail"], "ok", "three items")
@@ -440,10 +485,11 @@ def run():
     # transaction-wide message (only v1 and v3 inputs with at least two items carry an annex)
     def ser_len(b):
         return (1 if len(b) < 253 else 3) + len(b)
-    pair = b"\x6b\x6e" + push(ks.pubkey) + CSW + b"\x69" + push(ks.pubkey) + CSW     # pad to the alt stack, check twice
+    kpr = kfresh(b"pair")
+    pair = b"\x6b\x6e" + push(kpr.pubkey) + CSW + b"\x69" + push(kpr.pubkey) + CSW     # pad to the alt stack, check twice
     def pair_items(target):
         def f(m):
-            sig = ks.sign(m)[0]
+            sig = kpr.sign(m)[0]
             base = 1 + ser_len(b"") + ser_len(sig) + ser_len(b"") + ser_len(pair) + ser_len(bytes(33)) + 50
             return [sig, b"", bytes(target - base)]
         return f
@@ -453,11 +499,12 @@ def run():
     check("script two OP_CHECKSIGQOP checks with the budget one short (629)", tx, sp, False, ["fail"], "ok", "budget")
     # the path charge (bip/qop-scripts.md section 1): an h = 24 key checked three times costs
     # 3 x (315 + 388 // 4) = 1236; a flat 315 would have allowed it at 945, so 1235 separates the two rules
-    pair_t = (b"\x6b\x6e" + push(ksp.pubkey) + CSW + b"\x69\x6e" + push(ksp.pubkey) + CSW + b"\x69"
-              + push(ksp.pubkey) + CSW)
+    ksp2 = SparseScriptKey(b"sparse-seed-2", b"\x44" * 16, 24, 0xABCDEF, [sha256(b"sibling" + bytes([i]))[:16] for i in range(24)])
+    pair_t = (b"\x6b\x6e" + push(ksp2.pubkey) + CSW + b"\x69\x6e" + push(ksp2.pubkey) + CSW + b"\x69"
+              + push(ksp2.pubkey) + CSW)
     def pair_t_items(target):
         def f(m):
-            sig, path = ksp.sign(m)
+            sig, path = ksp2.sign(m)
             base = 1 + ser_len(sig) + ser_len(path) + ser_len(b"") + ser_len(pair_t) + ser_len(bytes(33)) + 50
             pad = target - base if target - base < 253 else target - base - 2     # a pad of 253+ bytes has a 3-byte length
             assert ser_len(bytes(pad)) - 1 + base == target
@@ -485,14 +532,296 @@ def run():
     check("tx-wide E lead beside a v1 key-path signature starting 0x50 (one item: not an annex)", tx, sp, True,
           ["ok", "skipped"])
 
+    # ---- review round: annex binding, locktime binding, hash type 0x04 in a 0xc0 leaf, W at depth 128, open facts
+    # Every vector signs with fresh keys; no W key signs two messages.
+    def lead_follower(addr, kind, tamper=None, extra=None):
+        """Lead (input 0), follower (input 1) for addr, plus optional extra inputs (spent, witness). tamper(tx) runs
+        after signing."""
+        extra = extra or []
+        tx = new_tx(2 + len(extra))
+        sp = [(30000, addr.spk), (31000, addr.spk)] + [(32000 + 1000 * i, e[0]) for i, e in enumerate(extra)]
+        for i, e in enumerate(extra):
+            tx.witnesses[2 + i] = list(e[1])
+        m = message_for(tx, sp, 0, 0x04, None)
+        tx.witnesses[0] = addr.e_witness(m, 0x04) if kind == "E" else addr.w_witness(m, 0x04)
+        tx.witnesses[1] = [b"\x04"]
+        if tamper:
+            tamper(tx)
+        return tx, sp
+
+    v1_spk = b"\x51\x20" + bip340_xonly(0x7777)
+    v1_sig = b"\x99" * 64
+    ADDR_AN1 = Address(0x5101, b"seed-annex-1")
+    tx, sp = lead_follower(ADDR_AN1, "E", extra=[(v1_spk, [v1_sig])],
+                           tamper=lambda t: t.witnesses[2].append(b"\x50late"))
+    check("tx-wide E lead, annex added to a v1 input after signing", tx, sp, False, ["fail", "follower", "skipped"],
+          "ok")
+    ADDR_AN2 = Address(0x5102, b"seed-annex-2")
+    tx, sp = lead_follower(ADDR_AN2, "W", extra=[(v1_spk, [v1_sig])],
+                           tamper=lambda t: t.witnesses[2].append(b"\x50late"))
+    check("tx-wide W lead, annex added to a v1 input after signing", tx, sp, False, ["fail", "follower", "skipped"],
+          "ok")
+    # a v3 input with a 0xc0 leaf (script OP_1) beside the pair
+    c0_script = b"\x51"
+    c0_sib = b"\x61" * 32
+    c0_spk = b"\x53\x20" + branch_hash(leaf_hash(0xC0, c0_script), c0_sib)
+    c0_wit = [c0_script, bytes([0xC1]) + c0_sib]
+    ADDR_AN3 = Address(0x5103, b"seed-annex-3")
+    tx, sp = lead_follower(ADDR_AN3, "E", extra=[(c0_spk, c0_wit)],
+                           tamper=lambda t: t.witnesses[2].append(b"\x50late"))
+    check("tx-wide E lead, annex added to a v3 tapscript input after signing", tx, sp, False,
+          ["fail", "follower", "ok"], "ok")
+    ADDR_AN4 = Address(0x5104, b"seed-annex-4")
+    tx, sp = lead_follower(ADDR_AN4, "W", extra=[(c0_spk, c0_wit)],
+                           tamper=lambda t: t.witnesses[2].append(b"\x50late"))
+    check("tx-wide W lead, annex added to a v3 tapscript input after signing", tx, sp, False,
+          ["fail", "follower", "ok"], "ok")
+    # controls: the annex is on the tapscript input already when the lead signs
+    ADDR_AN5 = Address(0x5105, b"seed-annex-5")
+    tx = new_tx(3)
+    sp = [(30000, ADDR_AN5.spk), (31000, ADDR_AN5.spk), (32000, c0_spk)]
+    tx.witnesses[2] = c0_wit + [b"\x50early"]
+    tx.witnesses[0] = ADDR_AN5.e_witness(message_for(tx, sp, 0, 0x04, None), 0x04)
+    tx.witnesses[1] = [b"\x04"]
+    check("tx-wide E lead, annex on a v3 tapscript input from the start", tx, sp, True, ["ok", "follower", "ok"])
+
+    ADDR_LT1 = Address(0x5201, b"seed-locktime-1")
+    ADDR_LT2 = Address(0x5202, b"seed-locktime-2")
+    for addr, kind in ((ADDR_LT1, "E"), (ADDR_LT2, "W")):
+        tx = new_tx(2)
+        tx.locktime += 1                    # the tx the signer saw
+        sp = [(30000, addr.spk), (31000, addr.spk)]
+        m = message_for(tx, sp, 0, 0x04, None)
+        tx.witnesses[0] = addr.e_witness(m, 0x04) if kind == "E" else addr.w_witness(m, 0x04)
+        tx.witnesses[1] = [b"\x04"]
+        tx.locktime -= 1                    # the tx that is broadcast
+        check("tx-wide %s lead signed over a different nLockTime" % kind, tx, sp, False, ["fail", "follower"], "ok")
+
+    sk_cs = 0x7778
+    cs_script = push_cs = bytes([32]) + bip340_xonly(sk_cs) + b"\xac"
+    cs_lh = leaf_hash(0xC0, cs_script)
+    cs_sib = b"\x62" * 32
+    cs_spk = b"\x53\x20" + branch_hash(cs_lh, cs_sib)
+    tx = new_tx(1)
+    sp = [(60000, cs_spk)]
+    tx.witnesses[0] = [bip340_sign(sk_cs, message_for(tx, sp, 0, 0x04, None), 0x04), cs_script, bytes([0xC1]) + cs_sib]
+    check("script OP_CHECKSIG with a BIP 340 key and hash type 0x04", tx, sp, False, ["fail"], "ok",
+          "undefined hash type")
+
+    # W lead at the deepest control block: 128 nodes, tree form of height 1. Every sibling is arbitrary; they seed the key.
+    d_sibs = [sha256(b"depth-128 node" + i.to_bytes(2, "big")) for i in range(128)]
+    d_c = bytes([0xE5]) + b"".join(d_sibs)
+    d_k = sib_hash(leaf_hash(0xE4, tree_content(b"seed-depth-128", d_c, 1))[:16])
+    for sb in d_sibs:
+        d_k = branch_hash(d_k, sb)
+    d_spk = b"\x53\x20" + d_k
+    tx = new_tx(2)
+    sp = [(30000, d_spk), (31000, d_spk)]
+    tx.witnesses[0] = [sign_w(b"seed-depth-128", d_c, message_for(tx, sp, 0, 0x04, None), 0x04, 0), tree_path(b"seed-depth-128", d_c, 1, 0), d_c]
+    tx.witnesses[1] = [b"\x04"]
+    check("tx-wide W lead at control block depth 128 plus follower", tx, sp, True, ["ok", "follower"])
+
+    # open facts: a success through an unknown leaf version (here 0x52) is a fact for followers, not for uniqueness
+    u_sk = 0x5301
+    u_kappa = b"\x08" * 16
+    u_e = e_leaf_for(e_pubkey(u_sk), u_kappa)
+    u_content = b"unknown-version leaf"
+    u_x = leaf_hash(0x52, u_content)
+    u_spk = b"\x53\x20" + branch_hash(u_e, u_x)
+    u_c_e = bytes([0xE3]) + u_kappa + u_x                # E in tree form beside the unknown leaf
+    u_wit = [b"anything", u_content, bytes([0x53]) + u_e]
+
+    def open_tx(plan):
+        """plan: letters per input, 'U' unknown-version spend, 'E' E lead (hash type 0x04), 'F' follower."""
+        tx = new_tx(len(plan))
+        sp = [(30000 + 1000 * i, u_spk) for i in range(len(plan))]
+        m = message_for(tx, sp, 0, 0x04, None)
+        for i, ch in enumerate(plan):
+            tx.witnesses[i] = {"U": list(u_wit), "F": [b"\x04"], "E": [sign_e(u_sk, u_c_e, m, 0x04), u_c_e]}[ch]
+        return tx, sp
+
+    check_ok = {"U": "ok", "E": "ok", "F": "follower"}
+    for plan, valid, rule, reason, name in (
+            ("UF", True, "ok", None, "follower after an unknown-version spend of its program"),
+            ("FU", False, "fail", "not after", "follower before the unknown-version spend of its program"),
+            ("UU", True, "ok", None, "two unknown-version spends of one program"),
+            ("UUF", True, "ok", None, "two unknown-version spends of one program, then a follower"),
+            ("UEF", True, "ok", None, "unknown-version spend, E 0x04 lead, follower for one program"),
+            ("UFE", True, "ok", None, "unknown-version spend, follower, then the E 0x04 lead of one program"),
+            ("EUF", True, "ok", None, "E 0x04 lead, unknown-version spend, follower for one program"),
+            ("FUE", False, "fail", "not after", "follower before an unknown-version spend and an E 0x04 lead"),
+            ("UEE", False, "fail", "more than one fact", "unknown-version spend and two E 0x04 leads")):
+        tx, sp = open_tx(plan)
+        check(name, tx, sp, valid, [check_ok[ch] for ch in plan], rule, reason)
+
+    # ---- the gate (bip/qop.md section 3.1) and the sib step for W (section 2 step 5)
+    # E tree form, d = 1, beside a 0xc0 leaf
+    g_sk = 0x5401
+    g_kappa = b"\x31" * 16
+    g_e = e_leaf_for(e_pubkey(g_sk), g_kappa)
+    t_hash = leaf_hash(0xC0, b"\x51")
+    g_c = bytes([0xE3]) + g_kappa + t_hash
+    tx = new_tx(1); sp = [(70000, b"\x53\x20" + branch_hash(g_e, t_hash))]
+    tx.witnesses[0] = [sign_e(g_sk, g_c, m_of(tx, sp, 0, 0)), g_c]
+    check("E tree form d=1 beside a tapscript leaf", tx, sp, True, ["ok"])
+    sib_ok = (tx, sp)
+    # honest P and sibling, wrong kappa: the signature is valid for the control block it names, which commits elsewhere
+    bad_c = bytes([0xE3]) + b"\x32" * 16 + t_hash
+    tx2 = mutated(tx, lambda t: t.witnesses.__setitem__(0, [sign_e(g_sk, bad_c, m_of(t, sp, 0, 0)), bad_c]))
+    check("E tree form with the wrong gate", tx2, sp, False, ["fail"], "ok", "commitment")
+    ADDR_G1 = Address(0x5402, b"seed-gate-1")
+    tx, sp = single(ADDR_G1, "E")
+    x16 = ADDR_G1.c_e[17:]
+    bad_c = bytes([0xE3]) + b"\x33" * 16 + x16
+    tx.witnesses[0] = [sign_e(ADDR_G1.sk, bad_c, m_of(tx, sp, 0, 0)), bad_c]
+    check("E pair form with the wrong gate", tx, sp, False, ["fail"], "ok", "commitment")
+    tx, sp = single(ADDR_G1, "E")
+    check("E pair form (33-byte control block)", tx, sp, True, ["ok"])
+    for nm, c_len in (("E control block of 1 + 64 bytes (the old two-node form)", 65), ("E control block of 16 bytes", 16),
+                      ("E control block of 34 bytes", 34)):
+        tx, sp = single(ADDR_G1, "E")
+        c = (ADDR_G1.c_e + b"\x00" * 64)[:c_len]
+        tx.witnesses[0] = [b"\x01" * 64, c]
+        check(nm, tx, sp, False, ["fail"], "ok", "control block bad length")
+    # d = 0: the leaf is the whole tree, control block of 17 bytes
+    g0_c = bytes([0xE3]) + g_kappa
+    tx = new_tx(1); sp = [(70000, b"\x53\x20" + g_e)]
+    tx.witnesses[0] = [sign_e(g_sk, g0_c, m_of(tx, sp, 0, 0)), g0_c]
+    check("E single-leaf tree, 17-byte control block", tx, sp, True, ["ok"])
+    # W in a tree built without the sib step
+    ADDR_G2 = Address(0x5403, b"seed-gate-2")
+    old_q = branch_hash(ADDR_G2.e_leaf, ADDR_G2.w_leaf)
+    tx = new_tx(1); sp = [(70000, b"\x53\x20" + old_q)]
+    tx.witnesses[0] = ADDR_G2.w_witness(m_of(tx, sp, 0, 0))
+    check("W spend of a tree built without the sib step", tx, sp, False, ["fail"], "ok", "commitment")
+
+    # ---- dated form of W (spec 3.2.1, section 5): one wallet W tree (h = 2), certificate at position 3
+    DK = ADDR_T2.dated()
+    DAY0 = 3                                   # day t = e * 2^14 + i with e = 0
+    used_days = iter(range(DAY0, DAY0 + 40))   # every signature takes a fresh day key
+
+    def dated_tx(day, ht=0x00, n_in=1, tweak=None):
+        """Input 0 spends ADDR_T2 through the dated form at (0, day); inputs 1.. spend ADDR_T2 as followers' coins' owners
+        are set by the caller. Returns tx, spent, the signed message."""
+        tx = new_tx(n_in)
+        sp = [(60000 + k, ADDR_T2.spk) for k in range(n_in)]
+        m = m_of(tx, sp, 0, ht)
+        tx.witnesses[0] = ADDR_T2.dated_witness(m, 0, day, ht)
+        if tweak:
+            tweak(tx)
+        return tx, sp
+
+    def horizon(day):
+        return B0 + 144 * day
+
+    d = next(used_days)
+    tx, sp = dated_tx(d)
+    T = horizon(d)
+    M = 100                                    # maturity: coins at T - 100 or below, spends at T or above
+    check("dated spend", tx, sp, True, ["ok"], heights=[T - M - 1])
+    check("dated spend, coin created at T - 100", tx, sp, True, ["ok"], heights=[T - M])
+    check("dated spend, coin created at T - 99", tx, sp, False, ["ok"], "fail", "maturity", heights=[T - M + 1])
+    check("dated spend, coin created at the horizon", tx, sp, False, ["ok"], "fail", "horizon", heights=[T])
+    check("dated spend, coin created above the horizon", tx, sp, False, ["ok"], "fail", "horizon", heights=[T + 500])
+    check("dated spend, coin created at height 0", tx, sp, True, ["ok"], heights=[0])
+    check("dated spend, block at height T", tx, sp, True, ["ok"], heights=[T - M], block_height=T)
+    check("dated spend, block at height T - 1", tx, sp, False, ["ok"], "fail", "early", heights=[T - M], block_height=T - 1)
+    check("dated spend, block at height T + 1", tx, sp, True, ["ok"], heights=[T - M], block_height=T + 1)
+    check("dated spend, block at height T - 1, coin too new as well", tx, sp, False, ["ok"], "fail", "early",
+          heights=[T - M + 1], block_height=T - 1)
+    check("dated spend, block at height T, coin created at T - 99", tx, sp, False, ["ok"], "fail", "maturity",
+          heights=[T - M + 1], block_height=T)
+    wit = tx.witnesses[0]
+    check("dated spend, day index in dpath changed", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, [wit[0], be32(d + 1) + wit[1][4:]] + wit[2:])), sp, False, ["fail"], "ok", heights=[1])
+    check("dated spend, era index in epath changed", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, wit[:3] + [be32(1) + wit[3][4:]] + wit[4:])), sp, False, ["fail"], "ok", heights=[1])
+    check("dated spend, era and certificate signatures swapped", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, wit[:2] + [wit[4], wit[3], wit[2], wit[5], wit[6]])), sp, False, ["fail"], "ok", heights=[1])
+    for nm, ln in (("212", 212), ("244", 244)):
+        check("dated spend, dpath of %s bytes" % nm, mutated(tx, lambda t: t.witnesses.__setitem__(
+            0, [wit[0], (wit[1] + b"\x00" * 40)[:ln]] + wit[2:])), sp, False, ["fail"], "ok", heights=[1])
+    check("dated spend, epath of 244 bytes", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, wit[:3] + [wit[3] + b"\x00" * 16] + wit[4:])), sp, False, ["fail"], "ok", heights=[1])
+    check("dated spend, dpath index 2^14", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, [wit[0], be32(1 << 14) + wit[1][4:]] + wit[2:])), sp, False, ["fail"], "ok", heights=[1])
+    check("dated spend, five stack items", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, wit[:4] + [wit[5], wit[6]])), sp, False, ["fail"], "ok", heights=[1])
+    check("dated spend, seven stack items", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, wit[:5] + [wit[4], wit[5], wit[6]])), sp, False, ["fail"], "ok", heights=[1])
+    check("dated spend, short certificate signature", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, wit[:4] + [wit[4][:-1]] + wit[5:])), sp, False, ["fail"], "ok", heights=[1])
+    check("dated spend, long era signature", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, wit[:2] + [wit[2] + b"\x00"] + wit[3:])), sp, False, ["fail"], "ok", heights=[1])
+    # the certificate key as an ordinary tree-form key: its certificate signature as the one signature
+    check("certificate key presented as an ordinary key", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, [wit[4], wit[5], wit[6]])), sp, False, ["fail"], "ok", heights=[1])
+    # an ordinary position presented as the certificate position
+    ord_path = tree_path(ADDR_T2.seed, ADDR_T2.c_w, ADDR_T2.h, 0, True)
+    check("ordinary key presented as the certificate", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, wit[:5] + [ord_path, wit[6]])), sp, False, ["fail"], "ok", heights=[1])
+    # a dated path with the wrong tree path length (h = 1 path on an h = 2 tree)
+    check("dated spend, certificate path one node short", mutated(tx, lambda t: t.witnesses.__setitem__(
+        0, wit[:5] + [wit[5][:-16], wit[6]])), sp, False, ["fail"], "ok", heights=[1])
+    # the same key, two forms: ordinary position 0 still spends the same address
+    tx0, sp0 = single(ADDR_T2, "W", 0, 0)
+    check("ordinary W spend at position 0 of a tree with a certificate", tx0, sp0, True, ["ok"], heights=[horizon(d) + 99])
+    tx2, sp2 = single(ADDR_T2, "W", 0, 2)
+    check("ordinary W spend at the last ordinary position", tx2, sp2, True, ["ok"])
+
+    # dated 0x04 lead and a follower
+    d = next(used_days)
+    tx = new_tx(2)
+    sp = [(60000, ADDR_T2.spk), (61000, ADDR_T2.spk)]
+    tx.witnesses[0] = ADDR_T2.dated_witness(message_for(tx, sp, 0, 0x04, None), 0, d, 0x04)
+    tx.witnesses[1] = [b"\x04"]
+    T = horizon(d)
+    check("dated 0x04 lead and follower", tx, sp, True, ["ok", "follower"], heights=[T - M - 1, T - M - 1])
+    check("dated lead and follower, coins created at T - 100, block at height T", tx, sp, True, ["ok", "follower"],
+          heights=[T - M, T - M], block_height=T)
+    check("dated lead, follower coin created at T - 99", tx, sp, False, ["ok", "follower"], "fail", "maturity",
+          heights=[T - M, T - M + 1])
+    check("dated lead, follower coin created at the horizon", tx, sp, False, ["ok", "follower"], "fail", "horizon",
+          heights=[T - M, T])
+    check("dated lead, follower coin created above the horizon", tx, sp, False, ["ok", "follower"], "fail", "horizon",
+          heights=[T - M, T + 7])
+    check("dated lead, lead coin too new, follower old", tx, sp, False, ["ok", "follower"], "fail", "horizon",
+          heights=[T, 1])
+    check("dated lead and follower, block at height T - 1", tx, sp, False, ["ok", "follower"], "fail", "early",
+          heights=[T - M, T - M], block_height=T - 1)
+    # a follower of an ordinary lead is not held to any horizon
+    tx = new_tx(2)
+    tx.witnesses[0] = ADDR_T2.w_witness(message_for(tx, sp, 0, 0x04, None), 0x04, 1)
+    tx.witnesses[1] = [b"\x04"]
+    check("ordinary lead and follower with new coins", tx, sp, True, ["ok", "follower"], heights=[10 ** 6, 10 ** 6])
+    # a dated input beside an ordinary one of the same address: the horizon holds for the dated input only
+    d = next(used_days)
+    tx = new_tx(2)
+    sp = [(60000, ADDR_T2.spk), (61000, ADDR_A.spk)]
+    tx.witnesses[0] = ADDR_T2.dated_witness(m_of(tx, sp, 0, 0x00), 0, d, 0x00)
+    tx.witnesses[1] = ADDR_A.e_witness(m_of(tx, sp, 1, 0x00), 0x00)
+    check("dated input beside an E input with a new coin", tx, sp, True, ["ok", "ok"], heights=[horizon(d) - M, 10 ** 6])
+    # day in a later era is not built here; day 0 of era 0 has horizon B0
+    d0 = 0
+    tx = new_tx(1)
+    sp = [(60000, ADDR_T2.spk)]
+    tx.witnesses[0] = ADDR_T2.dated_witness(m_of(tx, sp, 0, 0x00), 0, d0, 0x00)
+    check("dated spend on day 0, coin at B0 - 100", tx, sp, True, ["ok"], heights=[B0 - M], block_height=B0)
+    check("dated spend on day 0, coin at B0 - 99", tx, sp, False, ["ok"], "fail", "maturity", heights=[B0 - M + 1], block_height=B0)
+    check("dated spend on day 0, block at B0 - 1", tx, sp, False, ["ok"], "fail", "early", heights=[B0 - M], block_height=B0 - 1)
+
+    from qop_sign import VIOLATIONS
+    for v_ in VIOLATIONS:
+        print("FAIL signer audit: " + v_)
+    results.append(("signer audit: no key signs two different messages or counters", not VIOLATIONS, VIOLATIONS))
     total = len(results)
     passed = sum(1 for _, ok, _ in results if ok)
     print("TOTAL %d/%d passed (vectors.json %d, vectors_scripts.json %d)" % (passed, total, len(vectors),
                                                                               len(vectors_scripts)))
     with open(os.path.join(VEC, "vectors.json"), "w") as f:
-        json.dump(vectors, f, indent=1)
+        json.dump({"B0": B0, "vectors": vectors}, f, indent=1)
     with open(os.path.join(VEC, "vectors_scripts.json"), "w") as f:
-        json.dump(vectors_scripts, f, indent=1)
+        json.dump({"B0": B0, "vectors": vectors_scripts}, f, indent=1)
     return passed == total
 
 

@@ -29,7 +29,7 @@ def text(x, y, t, size=13, anchor="middle", col=BLACK, weight="normal"):
 # 1. The pair: what the chain sees in three cases.
 def pair():
     panels = [("Unspent", dict(q=1, E=0, W=0, P=0, K=0), "", ""),
-              ("Spent through E", dict(q=1, E=1, W=1, P=1, K=0), "from the signature", ""),
+              ("Spent through E", dict(q=1, E=1, W=1, P=1, K=0), "signature and control block", ""),
               ("Spent through W", dict(q=1, E=1, W=1, P=0, K=1), "", "from the signature")]
     b = ""
     for i, (title, s, ps, ks) in enumerate(panels):
@@ -42,7 +42,7 @@ def pair():
         b += box(x0 + 125, 118, 90, 32, "W leaf", s["W"])
         b += line(x0 + 60, 150, x0 + 60, 188, s["P"])
         b += line(x0 + 170, 150, x0 + 170, 188, s["K"])
-        b += box(x0 + 15, 188, 90, 32, "P", s["P"])
+        b += box(x0 + 15, 188, 90, 32, "P and gate", s["P"])
         b += box(x0 + 125, 188, 90, 32, "K", s["K"])
         if ps: b += text(x0 + 60, 238, ps, 11, col=GREY)
         if ks: b += text(x0 + 170, 238, ks, 11, col=GREY)

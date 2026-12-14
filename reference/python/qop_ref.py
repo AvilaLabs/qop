@@ -317,10 +317,34 @@ def split_sig(sig, lens):
     raise Fail("bad signature length %d" % len(sig))
 
 
+def gate_hash(kappa):
+    """Spec 3.1: g = H_QOP/gate(kappa)[0:16]."""
+    return tagged_hash("QOP/gate", kappa)[:16]
+
+
+def sib_hash(x16):
+    """Spec section 2 step 5: H_QOP/sib of a 16-byte value, the node a W leaf enters the tree through."""
+    return tagged_hash("QOP/sib", x16)
+
+
+def e_control(c):
+    """Spec 3.1 control block of an E leaf: returns (c_tilde, g, path nodes). Pair form (33 bytes) or tree form
+    (17 + 32d, 0 <= d <= 127); anything else fails."""
+    if len(c) == 33:
+        nodes = [sib_hash(c[17:33])]
+    elif len(c) >= 17 and (len(c) - 17) % 32 == 0 and (len(c) - 17) // 32 <= 127:
+        nodes = [c[o:o + 32] for o in range(17, len(c), 32)]
+    else:
+        raise Fail("control block bad length")
+    g = gate_hash(c[1:17])
+    return c[:1] + g + c[17:], g, nodes
+
+
 def leaf_e(stack, c, tx, spent, idx, annex):
     """Spec 3.1. Returns (content, hash_type)."""
     if len(stack) != 1:
         raise Fail("E needs exactly one stack item")
+    ct, g, _ = e_control(c)
     body, ht = split_sig(stack[0], 64)
     m = message_for(tx, spent, idx, ht, annex)
     R = lift_x_even(int.from_bytes(body[0:32], "big"))
@@ -329,13 +353,13 @@ def leaf_e(stack, c, tx, spent, idx, annex):
     s = int.from_bytes(body[32:64], "big")
     if s >= N:
         raise Fail("s >= n")
-    e = int.from_bytes(tagged_hash("QOP/challenge", body[0:32] + ser(c) + m), "big") % N
+    e = int.from_bytes(tagged_hash("QOP/challenge", body[0:32] + ser(ct) + m), "big") % N
     if e == 0:
         raise Fail("e = 0")
     Pt = pt_mul(pow(e, -1, N), pt_add(pt_mul(s, G), pt_neg(R)))
     if Pt is None:
         raise Fail("recovered key is infinity")
-    return compress(Pt), ht
+    return compress(Pt) + g, ht
 
 
 # ---------------------------------------------------------------- leaf 0xe4 (W)
@@ -356,7 +380,7 @@ def be32(x):
 def parse_path(path, nl=16):
     """Spec 3.2 tree form: path = be32(j) || N_1 || ... || N_h, 1 <= h <= 24, j < 2^h.
 
-    Nodes are nl bytes (16 in 3.2, 32 in 3.4). Returns (j, [N_1..N_h])."""
+    Nodes are nl bytes (16 in 3.2, 32 in qop-scripts.md section 1). Returns (j, [N_1..N_h])."""
     if len(path) < 4 + nl or (len(path) - 4) % nl != 0:
         raise Fail("bad path length")
     h = (len(path) - 4) // nl
@@ -369,7 +393,7 @@ def parse_path(path, nl=16):
 
 
 def tree_content(pt, j, K, nodes, cut=16):
-    """Spec 3.2 tree form content. cut=16 truncates leaf and nodes (3.2); cut=32 does not (3.4)."""
+    """Spec 3.2 tree form content. cut=16 truncates leaf and nodes (3.2); cut=32 does not (qop-scripts.md section 1)."""
     r = tagged_hash("QOP/leaf", pt + be32(j) + K)[:cut]
     for l in range(1, len(nodes) + 1):
         n = nodes[l - 1]
@@ -397,28 +421,86 @@ def w_recover_key(body, m, ps):
     return tagged_hash("QOP/key", ps + tips)
 
 
+DATED_H = 14        # height of the binder and of each calendar (spec 3.2.1)
+
+
+def up_walk(tw, x, r, nodes):
+    """Spec 3.2.1 Up(tw, x, r, nodes): the tree-form walk with tweak tw in place of pt."""
+    for l in range(1, len(nodes) + 1):
+        n = nodes[l - 1]
+        left, right = (r, n) if (x >> (l - 1)) & 1 == 0 else (n, r)
+        r = tagged_hash("QOP/node", tw + bytes([l]) + be32(x >> l) + left + right)[:16]
+    return r
+
+
+def dseed(pt, j, kind, *idx):
+    """Spec 3.2.1 seeds and tweaks: H_QOP/dseed(pt || be32(j) || byte(kind) [|| be32(e) [|| be32(i)]])[0:16]."""
+    return tagged_hash("QOP/dseed", pt + be32(j) + bytes([kind]) + b"".join(be32(x) for x in idx))[:16]
+
+
+def parse_dpath(p):
+    """dpath / epath: be32(x) || 14 nodes of 16 bytes, 228 bytes, x < 2^14."""
+    if len(p) != 4 + 16 * DATED_H:
+        raise Fail("dated path length")
+    x = int.from_bytes(p[:4], "big")
+    if x >= 1 << DATED_H:
+        raise Fail("dated path index >= 2^14")
+    return x, [p[4 + 16 * k:20 + 16 * k] for k in range(DATED_H)]
+
+
+def dated_walk(stack, c, tx, spent, idx, annex):
+    """Spec 3.2.1. stack = [sig, dpath, esig, epath, csig, path]. Returns (content, hash_type, day, checks), checks being the
+    three (public seed, message, signature body) triples the chain recovered keys from, day signature first."""
+    sig, dpath, esig, epath, csig, path = stack
+    j, nodes = parse_path(path)
+    i, dn = parse_dpath(dpath)
+    e, bn = parse_dpath(epath)
+    if len(esig) != 266 or len(csig) != 266:
+        raise Fail("dated era or certificate signature length")
+    body, ht = split_sig(sig, 266)
+    if len(c) < 33:
+        raise Fail("W with m = 0")
+    pt = tagged_hash("QOP/seed", c[1:])[:16]
+    m = message_for(tx, spent, idx, ht, annex)
+    pk, pd, pe, pb = dseed(pt, j, 4, e, i), dseed(pt, j, 2, e), dseed(pt, j, 3, e), dseed(pt, j, 1)
+    pc = tagged_hash("QOP/seed", c[1:] + be32(j))[:16]
+    Kd = w_recover_key(body, m, pk)
+    rd = up_walk(pd, i, tagged_hash("QOP/leaf", pd + be32(i) + Kd)[:16], dn)
+    em = tagged_hash("QOP/era", pd + rd)
+    Ke = w_recover_key(esig, em, pe)
+    rb = up_walk(pb, e, tagged_hash("QOP/leaf", pb + be32(e) + Ke)[:16], bn)
+    cm = tagged_hash("QOP/cert", pb + rb)
+    Kc = w_recover_key(csig, cm, pc)
+    r = up_walk(pt, j, tagged_hash("QOP/certleaf", pt + be32(j) + Kc)[:16], nodes)
+    return (tagged_hash("QOP/tree", pt + bytes([len(nodes)]) + r), ht, (e << DATED_H) | i,
+            [(pk, m, body), (pe, em, esig), (pc, cm, csig)])
+
+
+def leaf_w_dated(stack, c, tx, spent, idx, annex):
+    content, ht, day, _ = dated_walk(stack, c, tx, spent, idx, annex)
+    return content, ht, day
+
+
 def leaf_w(stack, c, tx, spent, idx, annex):
-    """Spec 3.2. Returns (content, hash_type)."""
-    if len(stack) == 1:
-        path = None
-    elif len(stack) == 2:
-        path = stack[1]  # ambiguity: stack order, see AMBIGUITIES.md
-    else:
-        raise Fail("W needs one or two stack items")
-    j, nodes = (None, None) if path is None else parse_path(path)
+    """Spec 3.2. Tree form [sig, path] or dated form (six items); the single form is gone. Returns (content, hash_type, day);
+    day is None except for the dated form."""
+    if len(stack) == 6:
+        return leaf_w_dated(stack, c, tx, spent, idx, annex)
+    if len(stack) != 2:
+        raise Fail("W needs two or six stack items")
+    path = stack[1]  # ambiguity: stack order, see AMBIGUITIES.md
+    j, nodes = parse_path(path)
     body, ht = split_sig(stack[0], 266)
     if len(c) < 33:
         raise Fail("W with m = 0")
     pt = tagged_hash("QOP/seed", c[1:])[:16]
-    ps = pt if path is None else tagged_hash("QOP/seed", c[1:] + be32(j))[:16]
+    ps = tagged_hash("QOP/seed", c[1:] + be32(j))[:16]
     m = message_for(tx, spent, idx, ht, annex)
     K = w_recover_key(body, m, ps)
-    if path is None:
-        return K, ht
-    return tree_content(pt, j, K, nodes), ht
+    return tree_content(pt, j, K, nodes), ht, None
 
 
-# ---------------------------------------------------------------- tapscript (spec 3.3, 3.4)
+# ---------------------------------------------------------------- tapscript (spec 3.3, qop-scripts.md section 1)
 
 def bip340_verify(pub, sig, m):
     """BIP 340 verification of a 64-byte sig over a 32-byte message m."""
@@ -651,75 +733,118 @@ def run_tapscript(script, init_stack, witness, tx, spent, idx, annex, tapleaf, s
 def check_input(tx, spent, idx, scripts=True):
     """Spec section 2 for one v3 input.
 
-    Returns (status, fact_hash_type_4, follower)."""
+    Returns (status, fact, follower, dated). dated is (day, is_lead) for a dated W spend (spec 3.2.1), else None. fact is "E/W" for an E or W check with hash type 0x04, "open" for a success
+    through an unknown leaf version (spec section 5), else None."""
     q = spent[idx][1][2:]
     stack, annex = split_annex(list(tx.witnesses[idx]))
     if len(stack) == 1 and stack[0] == b"\x04":
-        return "follower", False, True
+        return "follower", None, True, None
     if len(stack) < 2:
         raise Fail("fewer than two stack items")
     c = stack[-1]
-    if not (len(c) % 32 == 1 and (len(c) - 1) // 32 <= 128):
+    if len(c) == 0:
         raise Fail("control block bad length")
+    v = c[0] & 0xFE
+    if v == 0xE2:
+        nodes = e_control(c)[2]
+    else:
+        if not (len(c) % 32 == 1 and (len(c) - 1) // 32 <= 128):
+            raise Fail("control block bad length")
+        nodes = [c[off:off + 32] for off in range(1, len(c), 32)]
     if not c[0] & 1:
         raise Fail("control byte low bit clear")
-    v = c[0] & 0xFE
     stack = stack[:-1]
-    ht = None
+    ht = day = None
     if v == 0xE2:
         content, ht = leaf_e(stack, c, tx, spent, idx, annex)
     elif v == 0xE4:
-        content, ht = leaf_w(stack, c, tx, spent, idx, annex)
+        content, ht, day = leaf_w(stack, c, tx, spent, idx, annex)
     else:
         content = stack[-1]
     k = lh = leaf_hash(v, content)
-    for off in range(1, len(c), 32):
-        k = branch_hash(k, c[off:off + 32])
+    if v == 0xE4:
+        k = sib_hash(k[:16])
+    for x in nodes:
+        k = branch_hash(k, x)
     if k != q:
         raise Fail("commitment mismatch")
     if v == 0xC0:
         run_tapscript(content, stack[:-1], tx.witnesses[idx], tx, spent, idx, annex, lh, scripts)
-        return "ok", False, False
-    return "ok", ht == 0x04, False
+        return "ok", None, False, None
+    if v not in (0xE2, 0xE4):
+        return "ok", "open", False, None
+    return "ok", ("E/W" if ht == 0x04 else None), False, (None if day is None else (day, ht == 0x04))
 
 
-def validate_tx(tx, spent_outputs, scripts=True):
-    """Spec sections 2-5. spent_outputs: list of (amount, scriptPubKey). scripts: part 2 (OP_CHECKSIGQOP) active."""
+DATED_MATURITY = 100   # a dated spend may spend only coins created at least this many blocks below its horizon (spec section 5)
+
+
+def validate_tx(tx, spent_outputs, scripts=True, heights=None, b0=0, block_height=None):
+    """Spec sections 2-5. spent_outputs: list of (amount, scriptPubKey). scripts: part 2 (OP_CHECKSIGQOP) active.
+    heights: creation height of each spent coin (a mempool coin counts as the next block's height), for the dated-spend
+    rule of section 5; None skips that rule. b0: the deployment's activation height. block_height: height of the block that
+    holds the spend (the next block's height in the mempool), for the rule that a dated spend comes at its horizon or later;
+    None skips that half of the rule."""
     if len(spent_outputs) != len(tx.inputs):
         raise ValueError("spent_outputs length mismatch")
-    results, facts, followers = [], [], []
+    results, facts, followers, dated = [], [], [], []
     for idx in range(len(tx.inputs)):
         spk = spent_outputs[idx][1]
         if not is_v(spk, 0x53):
             results.append("skipped (not v3)")
             continue
         try:
-            status, is_fact, is_fol = check_input(tx, spent_outputs, idx, scripts)
+            status, fact, is_fol, d = check_input(tx, spent_outputs, idx, scripts)
         except Fail as f:
             results.append("fail: %s" % f)
             continue
         results.append(status)
-        if is_fact:
-            facts.append((spk[2:], idx))
+        if fact:
+            facts.append((spk[2:], idx, fact))
         if is_fol:
             followers.append((spk[2:], idx))
+        if d is not None:
+            dated.append((spk[2:], idx, b0 + 144 * d[0], d[1]))
     tx_rule = "ok"
     if not any(r.startswith("fail") for r in results):  # section 5 runs after every input passed
         tx_rule = check_facts(facts, followers)
+        if tx_rule == "ok" and heights is not None:
+            tx_rule = check_dated(dated, followers, heights, block_height)
     valid = tx_rule == "ok" and not any(r.startswith("fail") for r in results)
     return {"valid": valid, "inputs": results, "tx_rule": tx_rule}
 
 
+def check_dated(dated, followers, heights, block_height=None):
+    """Spec section 5, dated spends: the spend is at height T or above, and the coin of a dated input, and of every follower of a
+    dated lead, was created at height T - DATED_MATURITY or below. The early rule is settled over every dated input first."""
+    if block_height is not None:
+        for q, idx, T, lead in dated:
+            if block_height < T:
+                return "fail: dated spend in a block before its day (early)"
+    for q, idx, T, lead in dated:
+        if heights[idx] > T - DATED_MATURITY:
+            return "fail: dated spend of a coin newer than its horizon less the maturity"
+        if lead:
+            for fq, fidx in followers:
+                if fq == q and fidx > idx and heights[fidx] > T - DATED_MATURITY:
+                    return "fail: follower of a dated lead spends a coin newer than its horizon less the maturity"
+    return "ok"
+
+
 def check_facts(facts, followers):
-    """Spec section 5 rule."""
-    seen = {}
-    for q, idx in facts:
-        if q in seen:
-            return "fail: more than one fact for a program"
-        seen[q] = idx
+    """Spec section 5 rule. facts: (q, idx, kind) with kind "E/W" or "open". Only E/W facts count toward uniqueness;
+    a follower needs a fact of either kind at a lower input index."""
+    seen = set()
+    first = {}
+    for q, idx, kind in facts:
+        if kind == "E/W":
+            if q in seen:
+                return "fail: more than one fact for a program"
+            seen.add(q)
+        first[q] = min(first.get(q, idx), idx)
     for q, idx in followers:
-        if q not in seen:
+        if q not in first:
             return "fail: follower without a fact for its program"
-        if seen[q] >= idx:
+        if first[q] >= idx:
             return "fail: follower not after its fact"
     return "ok"

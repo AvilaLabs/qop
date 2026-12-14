@@ -3,18 +3,21 @@
 Honest signers; rejections change inputs only."""
 import hashlib
 
-from qop_util import (LEAF_TS, OP_CHECKSIGQOP, Address, ScriptKey, branch, leaf_hash, per_input, program_spk, tagged,
-                      w_recover_key)
+from qop_util import (LEAF_TS, OP_CHECKSIGQOP, Address, ScriptKey, branch, keypath_msg, leaf_hash, per_input, program_spk,
+                      tagged, w_recover_key)
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut
 from test_framework.script import (CScript, CScriptOp, OP_CHECKSEQUENCEVERIFY, OP_DROP, OP_EQUALVERIFY, OP_SHA256, OP_VERIFY,
                                    TaprootSignatureHash)
+from test_framework.script_util import PAY_TO_ANCHOR
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
 RESULTS = []
 CHK = CScriptOp(OP_CHECKSIGQOP)
 DELAY = 10
+TRUC_VERSION = 3
+ANCHOR_SAT = 240      # the P2A dust threshold: a P2A output of this size is not dust
 
 
 class PositionCounter:
@@ -75,12 +78,14 @@ class LnTest(BitcoinTestFramework):
     def script_msg(self, tx, spent, script):
         return TaprootSignatureHash(tx, [spent], 0, 0, scriptpath=True, leaf_script=script, leaf_ver=LEAF_TS, codeseparator_pos=0xffffffff)
 
-    def commitment(self, ch, coin, n, to_local_sat):
+    def commitment(self, ch, coin, n, to_local_sat, fee=50_000):
+        """Version 3 (TRUC) commitment: to_local, B's main output and a 240-sat P2A anchor that anyone can spend."""
         tl = ch.to_local(n)
-        tx = CTransaction(); tx.version = 2
+        tx = CTransaction(); tx.version = TRUC_VERSION
         tx.vin = [CTxIn(coin[0], nSequence=0xfffffffd)]
-        total = coin[1].nValue - 50_000
-        tx.vout = [CTxOut(to_local_sat, tl["spk"]), CTxOut(total - to_local_sat, ch.B_addr.spk)]
+        total = coin[1].nValue - fee
+        tx.vout = [CTxOut(to_local_sat, tl["spk"]), CTxOut(total - to_local_sat - ANCHOR_SAT, ch.B_addr.spk),
+                   CTxOut(ANCHOR_SAT, PAY_TO_ANCHOR)]
         tx.wit.vtxinwit = [CTxInWitness()]
         m = self.script_msg(tx, coin[1], ch.fund_script)
         tx.wit.vtxinwit[0].scriptWitness.stack = (ch.B.sig_path(m, j=2 * n) + ch.A.sig_path(m, j=2 * n)
@@ -100,8 +105,10 @@ class LnTest(BitcoinTestFramework):
 
     def run_test(self):
         c1, c2 = Channel(b"ch1"), Channel(b"ch2")
-        c3 = Channel(b"ch3")
+        c3, c4 = Channel(b"ch3"), Channel(b"ch4")
+        fee_keys = Address(b"ln anchor fee wallet", tree_h=3)       # off-chain tree key; the child signs at a fresh position
         f1, f2, f3 = self.fund(c1.fund_spk), self.fund(c2.fund_spk), self.fund(c3.fund_spk)
+        f4, ffee = self.fund(c4.fund_spk), self.fund(fee_keys.spk)
         self.generatetodescriptor(self.nodes[0], COINBASE_MATURITY, "raw(51)")
 
         # scenario 1: states 0 and 1 signed, state 0 revoked, A broadcasts state 0
@@ -136,9 +143,10 @@ class LnTest(BitcoinTestFramework):
         # one justice transaction sweeps all four; B signs each input at its own position from a counter
         amounts = [1_000_000_000, 300_000_000, 200_000_000, 100_000_000]
         tl3 = c3.to_local(0)
-        com3 = CTransaction(); com3.version = 2
+        com3 = CTransaction(); com3.version = TRUC_VERSION
         com3.vin = [CTxIn(f3[0], nSequence=0xfffffffd)]
-        com3.vout = [CTxOut(a, tl3["spk"]) for a in amounts] + [CTxOut(f3[1].nValue - 50_000 - sum(amounts), c3.B_addr.spk)]
+        com3.vout = ([CTxOut(a, tl3["spk"]) for a in amounts] + [CTxOut(f3[1].nValue - 50_000 - sum(amounts) - ANCHOR_SAT, c3.B_addr.spk),
+                                                                 CTxOut(ANCHOR_SAT, PAY_TO_ANCHOR)])
         com3.wit.vtxinwit = [CTxInWitness()]
         m = self.script_msg(com3, f3[1], c3.fund_script)
         com3.wit.vtxinwit[0].scriptWitness.stack = (c3.B.sig_path(m, j=0) + c3.A.sig_path(m, j=0)
@@ -164,6 +172,26 @@ class LnTest(BitcoinTestFramework):
         self.check(rc[0] and va[0] and rj[0] and len(set(used)) == 4 and used == [0, 1, 2, 3] and verified,
                    f"(6) justice tx sweeping to_local + 3 HTLC outputs: 4 inputs at distinct positions {used}, each signature verifies at its own position, "
                    f"accepted and mined: {vsize} vB {va} {rj}")
+
+        # scenario 4: the commitment pays no fee; a CPFP child spends the P2A anchor and brings a fee
+        # input from an off-chain tree key (position 5, signed once); both go in as a package and are mined
+        com4, _ = self.commitment(c4, f4, 0, 3_000_000_000, fee=0)
+        alone = self.accept(com4)
+        child = CTransaction(); child.version = TRUC_VERSION
+        anchor = CTxOut(ANCHOR_SAT, PAY_TO_ANCHOR)
+        child.vin = [CTxIn(COutPoint(com4.txid_int, 2), nSequence=0xfffffffd), CTxIn(ffee[0], nSequence=0xfffffffd)]
+        child.vout = [CTxOut(ANCHOR_SAT + ffee[1].nValue - 30_000, CScript([1, bytes(32)]))]
+        child.wit.vtxinwit = [CTxInWitness(), CTxInWitness()]        # the anchor input carries no witness
+        mc = keypath_msg(child, [anchor, ffee[1]], 1)
+        child.wit.vtxinwit[1].scriptWitness.stack = fee_keys.w_witness(mc, None, 5)
+        res = self.nodes[0].submitpackage([com4.serialize().hex(), child.serialize().hex()])
+        in_pool = set(self.nodes[0].getrawmempool())
+        self.generatetodescriptor(self.nodes[0], 1, "raw(51)")
+        mined = [self.nodes[0].getrawtransaction(t.txid_hex, True).get("confirmations", 0) for t in (com4, child)]
+        self.check((not alone[0]) and res["package_msg"] == "success" and in_pool == {com4.txid_hex, child.txid_hex} and mined == [1, 1]
+                   and child.get_vsize() <= 1000,
+                   f"(7) v3 commitment with no fee alone rejected ({alone[1]}); CPFP child spending the P2A anchor, fee input signed at tree position 5, "
+                   f"submitted as a package ({res['package_msg']}) and mined: child {child.get_vsize()} vB")
 
         failed = [mm for ok, mm in RESULTS if not ok]
         self.log.info(f"{'ALL CHECKS PASSED' if not failed else 'SOME CHECKS FAILED'} ({len(failed)} failed of {len(RESULTS)})")

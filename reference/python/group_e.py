@@ -1,7 +1,8 @@
 """Group keys in E: BIP 327 (MuSig2) with the three changes of qop-wallet.md section 7.
 
-1. The challenge is H_QOP/challenge(R_x || ser(c) || m) instead of BIP 340's.
-2. The message given to the nonce coefficient is ser(c) || m.
+1. The challenge is H_QOP/challenge(R_x || ser(c~) || m) instead of BIP 340's, where c~ is E's control block with the
+   gate replaced by its hash (bip/qop.md section 3.1), so cosigners never see the gate kappa.
+2. The message given to the nonce coefficient is ser(c~) || m.
 3. The aggregate key Q is used as a full point: no x-only negation (g = 1 always) and no tweak.
 
 Key aggregation, nonce aggregation, the nonce coefficient tag and the partial signature equation are BIP 327's.
@@ -15,9 +16,9 @@ import os
 import subprocess
 import sys
 
-from qop_ref import (G, N, Tx, TxIn, TxOut, branch_hash, compress, leaf_hash, lift_x_even, message_for, parse_tx,
+from qop_ref import (gate_hash, G, N, Tx, TxIn, TxOut, branch_hash, compress, leaf_hash, lift_x_even, message_for, parse_tx,
                      pt_add, pt_mul, pt_neg, ser, serialize_tx, sha256, tagged_hash, validate_tx)
-from qop_sign import w_material
+from qop_sign import ScriptKey, e_leaf_for, wallet_gate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VEC = os.path.join(HERE, "..", "..", "vectors")
@@ -118,24 +119,28 @@ def agg(psigs, pubkeys, aggnonce, c, m, bip340=False):
     return b32(R[0]) + b32(sum(psigs) % N)
 
 
-# ---- an address [E(Q), W(one member's seed)] and a spend
+# ---- an address [E(Q, g), T] and a spend. The group address holds no member's W leaf: T is a tapscript leaf (here one
+# member's OP_CHECKSIGQOP key), E is in tree form with the one node T, and the builder holds the gate kappa.
 def spend(sks, w_seed, label, bip340=False, xonly=None):
     pubkeys = [compress(pt_mul(sk, G)) for sk in sks]
     Q = key_agg(pubkeys)
-    e_leaf = leaf_hash(0xE2, compress(Q))
-    c_w = bytes([0xE5]) + e_leaf
-    w_leaf = leaf_hash(0xE4, w_material(w_seed, c_w)["K"])
-    c_e = bytes([0xE3]) + w_leaf
-    spk = b"\x53\x20" + branch_hash(e_leaf, w_leaf)
+    kappa = wallet_gate(w_seed)
+    g = gate_hash(kappa)
+    e_leaf = e_leaf_for(compress(Q), kappa)
+    script = bytes([48]) + ScriptKey(w_seed, b"\x5a" * 16).pubkey + b"\xbb"
+    t_hash = leaf_hash(0xC0, script)
+    c_e = bytes([0xE3]) + kappa + t_hash
+    c_t = bytes([0xE3]) + g + t_hash
+    spk = b"\x53\x20" + branch_hash(e_leaf, t_hash)
     tx = Tx(2, [TxIn(sha256(label), 0, b"", 0xFFFFFFFD)], [TxOut(90_000, b"\x00\x14" + bytes(20))], [[]], 0)
     spent = [(100_000, spk)]
     m = message_for(tx, spent, 0, 0x00, None)
     nonces = [test_nonces(sk, label) for sk in sks]
     aggnonce = nonce_agg([pn for _, _, pn in nonces])
-    psigs = [sign(k1, k2, sk, pubkeys, aggnonce, c_e, m, bip340, xonly) for sk, (k1, k2, _) in zip(sks, nonces)]
-    sig = agg(psigs, pubkeys, aggnonce, c_e, m, bip340)
+    psigs = [sign(k1, k2, sk, pubkeys, aggnonce, c_t, m, bip340, xonly) for sk, (k1, k2, _) in zip(sks, nonces)]
+    sig = agg(psigs, pubkeys, aggnonce, c_t, m, bip340)
     tx.witnesses[0] = [sig, c_e]
-    return {"pubkeys": pubkeys, "Q": compress(Q), "c_e": c_e, "spk": spk, "m": m, "pubnonces": [pn for _, _, pn in nonces],
+    return {"pubkeys": pubkeys, "Q": compress(Q), "c_e": c_e, "c_tilde": c_t, "spk": spk, "m": m, "pubnonces": [pn for _, _, pn in nonces],
             "aggnonce": aggnonce, "psigs": psigs, "sig": sig, "tx": serialize_tx(tx), "spent": spent}
 
 
@@ -171,7 +176,7 @@ def main():
         Qp = cpoint(v["Q"])
         odd_seen |= Qp[1] % 2 == 1
         even_seen |= Qp[1] % 2 == 0
-        pv = all(partial_verify(s, pn, pk, v["pubkeys"], v["aggnonce"], v["c_e"], v["m"])
+        pv = all(partial_verify(s, pn, pk, v["pubkeys"], v["aggnonce"], v["c_tilde"], v["m"])
                  for s, pn, pk in zip(v["psigs"], v["pubnonces"], v["pubkeys"]))
         check(f"{label}: every partial signature verifies", pv)
         res = validate_tx(parse_tx(v["tx"]), v["spent"])
@@ -180,7 +185,7 @@ def main():
         check(f"{label}: the Rust verifier agrees ({rv})", rv is True or rv is None)
         bad = list(v["psigs"]); bad[0] = (bad[0] + 1) % N
         check(f"{label}: a changed partial signature fails partial verification",
-              not partial_verify(bad[0], v["pubnonces"][0], v["pubkeys"][0], v["pubkeys"], v["aggnonce"], v["c_e"], v["m"]))
+              not partial_verify(bad[0], v["pubnonces"][0], v["pubkeys"][0], v["pubkeys"], v["aggnonce"], v["c_tilde"], v["m"]))
         vectors.append({"name": label, "secret_keys_test_only": [b32(s).hex() for s in sks],
                         **{k: (x.hex() if isinstance(x, bytes) else [y.hex() if isinstance(y, bytes) else b32(y).hex() for y in x])
                            for k, x in v.items() if k not in ("spent",)},

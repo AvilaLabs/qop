@@ -120,11 +120,11 @@ class QOPBump(BitcoinTestFramework):
         res = self.pkg([parent, child])
         in_pool = set(n0.getrawmempool()) == {parent.txid_hex, child.txid_hex}
         ok_mined = self.mined([parent, child])
-        # prediction: parent 10.5 + W 117.00 + 43 + 13 = 183.5 -> 184 vB; child 10.5 + 41.25 (empty witness) + 41.75 (P2WSH OP_TRUE) + 43 = 136.5 -> 137 vB
+        # prediction: parent 10.5 + W 122.25 (h = 1 tree) + 43 + 13 = 188.75 -> 189 vB; child 10.5 + 41.25 (empty witness) + 41.75 (P2WSH OP_TRUE) + 43 = 136.5 -> 137 vB
         self.check(res["package_msg"] == "success" and in_pool and ok_mined and parent.version == child.version == 3
                    and (not r_alone[0]) and "min relay fee not met" in r_alone[1] and "dust" in r239[1] and "dust" not in r240[1]
-                   and parent.get_vsize() == 184 and child.get_vsize() == 137,
-                   f"(1) anchor route: parent v3 {parent.get_vsize()} vB (prediction 184), fee {FEE_P} sat = {FEE_P / parent.get_vsize():.3f} sat/vB, alone: {r_alone[1]}; "
+                   and parent.get_vsize() == 189 and child.get_vsize() == 137,
+                   f"(1) anchor route: parent v3 {parent.get_vsize()} vB (prediction 189), fee {FEE_P} sat = {FEE_P / parent.get_vsize():.3f} sat/vB, alone: {r_alone[1]}; "
                    f"child {child.get_vsize()} vB (137); submitpackage {res['package_msg']}; both mined {ok_mined}; "
                    f"P2A dust: 239 sat -> {r239[1]}, 240 sat -> {r240[1]} (fee rule only); the 240-sat parent signed with a separate probe key and never broadcast")
 
@@ -152,10 +152,10 @@ class QOPBump(BitcoinTestFramework):
         self.w_sign(ch, 0, [chg[1]], CH2, j=0)
         res2 = self.pkg([par, ch])
         ok2 = self.mined([par, ch])
-        # prediction: parent 10.5 + 117.00 + 43 + 43 = 213.5 -> 214 vB; child 10.5 + 126.25 (tree h=2: 122.25 + 4) + 43 = 179.75 -> 180 vB
-        one_msg = id(A2.W) in LEDGER and id(CH2.W.keys[0]) in LEDGER and all(id(k) not in LEDGER for k in CH2.W.keys[1:])
-        self.check(res2["package_msg"] == "success" and ok2 and (not r_alone2[0]) and one_msg and par.get_vsize() == 214 and ch.get_vsize() == 180,
-                   f"(2) change route: parent {par.get_vsize()} vB (prediction 214), alone: {r_alone2[1]}; child at position 0 of the change tree {ch.get_vsize()} vB (180); "
+        # prediction: parent 10.5 + 122.25 + 43 + 43 = 218.75 -> 219 vB; child 10.5 + 126.25 (tree h=2: 122.25 + 4) + 43 = 179.75 -> 180 vB
+        one_msg = id(A2.W.keys[0]) in LEDGER and id(CH2.W.keys[0]) in LEDGER and all(id(k) not in LEDGER for k in CH2.W.keys[1:])
+        self.check(res2["package_msg"] == "success" and ok2 and (not r_alone2[0]) and one_msg and par.get_vsize() == 219 and ch.get_vsize() == 180,
+                   f"(2) change route: parent {par.get_vsize()} vB (prediction 219), alone: {r_alone2[1]}; child at position 0 of the change tree {ch.get_vsize()} vB (180); "
                    f"submitpackage {res2['package_msg']}; mined {ok2}; A2's W key signed 1 message (the parent), positions 1..3 of the change tree signed nothing")
 
         # ---- (3) pinning resistance: the payee spends its output first with a low-fee child; the owner's better child at position 1 evicts it
@@ -187,16 +187,16 @@ class QOPBump(BitcoinTestFramework):
             pc_mined = n0.getrawtransaction(pc.txid_hex, True).get("confirmations", 0) >= 1
         except Exception:
             pass
-        # prediction: parent 10.5 + 117.00 + 43 + 43 = 213.5 -> 214 vB; payee child 10.5 + 41.75 + 43 = 95.25 -> 96 vB (fee 400 = 4.2 sat/vB); owner child 180 vB (fee 10,000)
+        # prediction: parent 10.5 + 122.25 + 43 + 43 = 218.75 -> 219 vB; payee child 10.5 + 41.75 + 43 = 95.25 -> 96 vB (fee 400 = 4.2 sat/vB); owner child 180 vB (fee 10,000)
         self.check(res3a["package_msg"] == "success" and pool_a == {par3.txid_hex, pc.txid_hex} and not err
                    and pool_b == {par3.txid_hex, c_better.txid_hex} and pc_gone and (not pc_mined) and ok3
-                   and par3.get_vsize() == 214 and pc.get_vsize() == 96 and c_better.get_vsize() == 180,
-                   f"(3) pinning: parent {par3.get_vsize()} vB (214); payee child {pc.get_vsize()} vB (96, fee 400 sat) accepted in a package; owner child at position 1 {c_better.get_vsize()} vB "
+                   and par3.get_vsize() == 219 and pc.get_vsize() == 96 and c_better.get_vsize() == 180,
+                   f"(3) pinning: parent {par3.get_vsize()} vB (219); payee child {pc.get_vsize()} vB (96, fee 400 sat) accepted in a package; owner child at position 1 {c_better.get_vsize()} vB "
                    f"(180, fee 10,000 sat) {'sent' if not err else 'refused: ' + err}; payee child evicted {pc_gone}; parent + owner child mined {ok3}; "
                    f"position 0 signed a never-broadcast first attempt ({c_first.txid_hex[:12]}...)")
 
         # ---- (4) size cap: a TRUC transaction over 10,000 vB is refused; the same coins split into two TRUC transactions are accepted
-        # A single-form W key can sign only once, so a split needs two messages: the coins sit at a tree-form address and each transaction takes its own position.
+        # A W position can sign only once, so a split needs two messages: the coins sit at a tree-form address and each transaction takes its own position.
         def lead_with_followers(coins, j):
             t = build(coins, [CTxOut(sum(c[1].nValue for c in coins) - 30_000, OUT_SPK)])
             spent = [c[1] for c in coins]

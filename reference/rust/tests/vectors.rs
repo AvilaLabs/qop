@@ -12,7 +12,8 @@ fn run_file(file: &str, scripts: bool) -> usize {
     let vs = json::parse(&text).unwrap();
     let mut bad = vec![];
     let mut n = 0;
-    for v in vs.as_arr().unwrap() {
+    let b0 = vs.get("B0").and_then(|b| b.as_u64()).unwrap_or(0) as u32;
+    for v in vs.get("vectors").unwrap_or(&vs).as_arr().unwrap() {
         n += 1;
         let name = v.get("name").unwrap().as_str().unwrap();
         let tx = Tx::parse(&qopv::hex_decode(v.get("tx").unwrap().as_str().unwrap()).unwrap()).unwrap();
@@ -24,12 +25,21 @@ fn run_file(file: &str, scripts: bool) -> usize {
             .map(|o| SpentOutput {
                 amount: o.get("amount").unwrap().as_u64().unwrap(),
                 script_pubkey: qopv::hex_decode(o.get("script_pubkey").unwrap().as_str().unwrap()).unwrap(),
+                height: o.get("height").and_then(|h| h.as_u64()).map(|h| h as u32),
             })
             .collect();
         let exp = v.get("expected").unwrap().unrepr().unwrap();
-        let got = verify_tx_with(&tx, &spent, scripts);
+        let bh = v.get("block_height").and_then(|h| h.as_u64()).map(|h| h as u32);
+        let got = verify_tx_with(&tx, &spent, scripts, b0, bh);
         if exp.get("valid").unwrap().as_bool().unwrap() != got.valid {
             bad.push(name.to_string());
+        } else if let Some(r) = exp.get("tx_rule").and_then(|r| r.as_str()) {
+            // the dated rule's two refusals are told apart
+            for w in ["(early)", "maturity"] {
+                if r.contains(w) != got.tx_rule.contains(w) {
+                    bad.push(format!("{name} (reason)"));
+                }
+            }
         }
     }
     assert!(bad.is_empty(), "{file}: validity mismatches: {:?}", bad);

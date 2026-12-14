@@ -27,6 +27,9 @@ pub struct Tx {
 pub struct SpentOutput {
     pub amount: u64,
     pub script_pubkey: Vec<u8>,
+    /// Creation height of the coin (a mempool coin counts as the next block's height), for the dated-spend rule of
+    /// spec section 5. None: that rule is not checked.
+    pub height: Option<u32>,
 }
 
 pub fn compact_size(n: usize) -> Vec<u8> {

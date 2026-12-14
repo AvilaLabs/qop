@@ -4,7 +4,7 @@ Node 0: QOP active from genesis (regtest default). Node 1: -testactivationheight
 """
 import os
 
-from qop_util import (Address, LEAF_E, LEAF_TS, LEAF_W, ORDER, OUT_SPK, TXWIDE, WKey, branch, e_pub, e_sign, keypath_msg,
+from qop_util import (e_leaf_hash, Address, LEAF_E, LEAF_TS, LEAF_W, ORDER, OUT_SPK, TXWIDE, WKey, branch, e_pub, e_sign, keypath_msg,
                        leaf_hash, new_tx, per_input, program_spk, tagged, th, txwide_msg, NB)
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.crypto.secp256k1 import G, GE
@@ -50,7 +50,7 @@ class QOPTest(BitcoinTestFramework):
 
     def run_test(self):
         n0, n1 = self.nodes
-        A, B, C, D, Eaddr, Fa = (Address(b"a"), Address(b"b"), Address(b"c", tree_h=1), Address(b"d"), Address(b"e"), Address(b"f"))
+        A, B, C, D, Eaddr, Fa = (Address(b"a", tree_h=3), Address(b"b"), Address(b"c", tree_h=2), Address(b"d"), Address(b"e"), Address(b"f"))
         T7, T10 = Address(b"t7", tree_h=7), Address(b"t10", tree_h=10)
         coins = {k: [self.fund(n0, a.spk) for _ in range(4)] for k, a in dict(A=A, B=B, C=C, D=D, E=Eaddr, F=Fa, T7=T7, T10=T10).items()}
         plain = [self.fund(n0, OUT_SPK) for _ in range(2)]
@@ -63,14 +63,14 @@ class QOPTest(BitcoinTestFramework):
         ts_coins = [self.fund(n0, ts_spk) for _ in range(2)]
         # mutation follow-up: E leaves 128 and 129 deep, a W leaf with no siblings, other native
         # witness programs, a long tapscript leaf, and coins for the annex and one-item cases
-        xd = th(b"deep", b"x"); hEd = leaf_hash(LEAF_E, e_pub(xd))
+        xd = th(b"deep", b"x"); kd = b"\x5d" * 16; hEd = e_leaf_hash(e_pub(xd), kd)
         def deep(depth):
             sibs = [tagged(b"QOP test deep sib", bytes([depth]) + i.to_bytes(2, "big")) for i in range(depth)]
             k = hEd
             for sb in sibs:
                 k = branch(k, sb)
-            return program_spk(k), bytes([LEAF_E | 1]) + b"".join(sibs)
-        d128, d129 = deep(128), deep(129)
+            return program_spk(k), bytes([LEAF_E | 1]) + kd + b"".join(sibs)       # tree form, 17 + 32 d bytes
+        d127, d128, d129 = deep(127), deep(128), deep(129)
         W0 = WKey(b"QOP test depth zero W", b"")
         long_ts = CScript([OP_NOP] * 400 + [OP_TRUE])
         long_spk = program_spk(branch(leaf_hash(LEAF_TS, bytes(long_ts)), other))
@@ -81,13 +81,16 @@ class QOPTest(BitcoinTestFramework):
         kp_priv = th(b"kp", b"v1").to_bytes(32, "big")
         tr_kp = taproot_construct((int.from_bytes(kp_priv, "big") * G).to_bytes_xonly(), [])
         v2ann_spk = CScript([OP_2, os.urandom(32)])
-        gap = {k: self.fund(n0, v) for k, v in dict(d128=d128[0], d129=d129[0], w0=program_spk(leaf_hash(LEAF_W, W0.key)),
+        gap = {k: self.fund(n0, v) for k, v in dict(d127=d127[0], d128=d128[0], d129=d129[0], w0=program_spk(leaf_hash(LEAF_W, W0.key)),
                                                    long=long_spk, annex=A.spk, one=A.spk, mE=A.spk, mW=A.spk, mT=T7.spk,
                                                    lead_v2=A.spk, v2ann=v2ann_spk, lead_v1=A.spk, v1kp=tr_kp.scriptPubKey,
                                                    fa_lead=A.spk, fa_fol=A.spk, **native).items()}
         self.generatetodescriptor(n0, COINBASE_MATURITY, "raw(51)", sync_fun=self.no_op)
 
-        def one(addr, coin, kind="E", hash_type=None, j=0):
+        next_j = {}
+        def one(addr, coin, kind="E", hash_type=None, j=None):
+            if kind == "W" and j is None:         # a W position signs one message once: take the next unused position of this address
+                j = next_j.get(id(addr), 0); next_j[id(addr)] = j + 1
             tx = new_tx([coin], 30_000)
             m = keypath_msg(tx, [coin[1]], 0, hash_type or 0)
             tx.wit.vtxinwit[0].scriptWitness.stack = addr.e_witness(m, hash_type) if kind == "E" else addr.w_witness(m, hash_type, j)
@@ -97,7 +100,7 @@ class QOPTest(BitcoinTestFramework):
         te, tw = one(A, coins["A"][0], "E"), one(A, coins["A"][1], "W")
         ve, vw = per_input(te.wit.vtxinwit[0].scriptWitness.stack), per_input(tw.wit.vtxinwit[0].scriptWitness.stack)
         ok = self.mine(n0, [te])[0] and self.mine(n0, [tw])[0]
-        self.check(ok and ve == 66.0 and vw == 117.0, f"(1) default tree: E {ve:.2f} vB (prediction 66.00), W {vw:.2f} vB (prediction 117.00), both mined")
+        self.check(ok and ve == 66.0 and vw == 130.25, f"(1) default tree, h = 3: E {ve:.2f} vB (prediction 66.00), W {vw:.2f} vB (prediction 130.25), both mined")
 
         # (2) tree form: h = 1 (both keys), h = 7 (key 5), h = 10 (key 1000); rejections
         t0, t1 = one(C, coins["C"][0], "W", j=0), one(C, coins["C"][1], "W", j=1)
@@ -106,8 +109,8 @@ class QOPTest(BitcoinTestFramework):
         t7, t10 = one(T7, coins["T7"][0], "W", j=5), one(T10, coins["T10"][0], "W", j=1000)
         v7, v10 = per_input(t7.wit.vtxinwit[0].scriptWitness.stack), per_input(t10.wit.vtxinwit[0].scriptWitness.stack)
         ok = ok and self.mine(n0, [t7])[0] and self.mine(n0, [t10])[0]
-        self.check(ok and v0 == v1 == 122.25 and v7 == 146.25 and v10 == 158.25,
-                   f"(2) tree form: h=1 keys 0 and 1 {v0:.2f}/{v1:.2f} (prediction 122.25), h=7 key 5 {v7:.2f} (146.25), h=10 key 1000 {v10:.2f} (158.25), all mined")
+        self.check(ok and v0 == v1 == 126.25 and v7 == 146.25 and v10 == 158.25,
+                   f"(2) tree form: h=2 keys 0 and 1 {v0:.2f}/{v1:.2f} (prediction 126.25), h=7 key 5 {v7:.2f} (146.25), h=10 key 1000 {v10:.2f} (158.25), all mined")
         def tree_bad(mod):
             t = one(T7, coins["T7"][1], "W", j=6); st = t.wit.vtxinwit[0].scriptWitness.stack; st[1] = mod(bytearray(st[1])); return t
         def idx_other(b): b[3] ^= 1; return bytes(b)          # key 6's signature presented as key 7
@@ -132,8 +135,8 @@ class QOPTest(BitcoinTestFramework):
         tx2.wit.vtxinwit[0].scriptWitness.stack = D.e_witness(txwide_msg(tx2, spent2), TXWIDE)
         sz2 = [per_input(w.scriptWitness.stack) for w in tx2.wit.vtxinwit]
         oke = self.mine(n0, [tx2])[0]
-        self.check(okw and oke and sz[0] == 117.25 and sz[1] == 41.75 and sz2[0] == 66.25,
-                   f"(3) transaction-wide: W lead {sz[0]:.2f} (corrected 117.25) + followers {sz[1]:.2f} (41.75); E lead {sz2[0]:.2f} (66.25) + follower; both mined")
+        self.check(okw and oke and sz[0] == 122.5 and sz[1] == 41.75 and sz2[0] == 66.25,
+                   f"(3) transaction-wide: W lead {sz[0]:.2f} (122.50) + followers {sz[1]:.2f} (41.75); E lead {sz2[0]:.2f} (66.25) + follower; both mined")
 
         # (4) tapscript leaf under version 3
         tx = new_tx([ts_coins[0]], 30_000)
@@ -222,7 +225,7 @@ class QOPTest(BitcoinTestFramework):
         def e_infinity(m):                          # s = k with R = kG: sG = R, so the recovered key is infinity
             return [(k_inf * G).to_bytes_xonly() + k_inf.to_bytes(32, "big"), A.e_ctrl]
         def w_extra(m):
-            w = A.w_witness(m); return [w[0], b"\x01", b"\x01", w[1]]
+            w = A.w_witness(m, None, 5); return [w[0], w[1], b"\x01", b"\x01", w[2]]
         annex = b"\x50" + bytes(8)
         ta = new_tx([gap["annex"]], 30_000)
         ma = TaprootSignatureHash(ta, [gap["annex"][1]], 0, 0, scriptpath=False, annex=annex)
@@ -233,13 +236,13 @@ class QOPTest(BitcoinTestFramework):
         tfa.wit.vtxinwit[0].scriptWitness.stack = A.e_witness(txwide_msg(tfa, sp_fa), TXWIDE)
         pol = [("E signature with its hash type byte doubled", e_spend(cA, lambda m: [e_sign(A.x, m, A.e_ctrl, 1) + b"\x01", A.e_ctrl], 1),
                 "QOP Schnorr key recovery failed"),
-               ("W signature with its hash type byte doubled", e_spend(cA, lambda m: [A.W.sign(m, 1) + b"\x01", A.w_ctrl], 1),
+               ("W signature with its hash type byte doubled", e_spend(cA, lambda m: [A.W.keys[6].sign(m, 1) + b"\x01", A.W.path(6), A.w_ctrl], 1),
                 "QOP one-time signature invalid"),
                ("E R_x off the curve", e_spend(cA, e_rx(off_x)), "QOP Schnorr key recovery failed"),
                ("E R_x = 2^256 - 1 (not below p)", e_spend(cA, e_rx(b"\xff" * 32)), "QOP Schnorr key recovery failed"),
                ("E s = n", e_spend(cA, e_s_is_n), "QOP Schnorr key recovery failed"),
                ("E recovered key at infinity (R = kG, s = k)", e_spend(cA, e_infinity), "QOP Schnorr key recovery failed"),
-               ("W single form with two extra items", e_spend(cA, w_extra), "QOP witness stack has the wrong shape"),
+               ("W tree form with two extra items", e_spend(cA, w_extra), "QOP witness stack has the wrong shape"),
                ("E control one byte longer than 1 + 32k", e_spend(cA, lambda m: [e_sign(A.x, m, A.e_ctrl + b"\x00"), A.e_ctrl + b"\x00"]),
                 "QOP control block invalid"),
                ("one-item witness [0xc0]", e_spend(gap["one"], lambda m: [b"\xc0"]), "QOP witness stack has the wrong shape"),
@@ -257,11 +260,13 @@ class QOPTest(BitcoinTestFramework):
             t = new_tx([coin], 30_000); m = keypath_msg(t, [coin[1]], 0, 0)
             t.wit.vtxinwit[0].scriptWitness.stack = [e_sign(xd, m, ctrl), ctrl]; return t
         tw0 = new_tx([gap["w0"]], 30_000)
-        tw0.wit.vtxinwit[0].scriptWitness.stack = [W0.sign(keypath_msg(tw0, [gap["w0"][1]], 0, 0)), bytes([LEAF_W | 1])]
+        tw0.wit.vtxinwit[0].scriptWitness.stack = [b"\x00" * 266, bytes(4 + 16), bytes([LEAF_W | 1])]       # tree form with no sibling (m = 0); the single form fails earlier
         r129, r0 = self.mine(n0, [deep_spend(gap["d129"], d129[1])]), self.mine(n0, [tw0])
+        r127 = self.mine(n0, [deep_spend(gap["d127"], d127[1])])
         r128 = self.mine(n0, [deep_spend(gap["d128"], d128[1])])
-        self.check(r128[0] and (not r129[0]) and "QOP control block invalid" in r129[1] and (not r0[0]) and "QOP control block invalid" in r0[1],
-                   f"(8c) consensus: E at depth 128 mined ({r128[0]}); depth 129 rejected ({r129[1][:80]}); W leaf with no siblings rejected ({r0[1][:80]})")
+        self.check(r127[0] and (not r128[0]) and "QOP control block invalid" in r128[1] and (not r129[0]) and "QOP control block invalid" in r129[1]
+                   and (not r0[0]) and "QOP control block invalid" in r0[1],
+                   f"(8c) consensus: E at tree-form depth 127 mined ({r127[0]}); depth 128 rejected ({r128[1][:80]}); depth 129 rejected ({r129[1][:80]}); W leaf with no siblings rejected ({r0[1][:80]})")
         nat = []
         for k in native:
             t = new_tx([gap[k]], 30_000); t.wit.vtxinwit[0].scriptWitness.stack = [b"\x01"]
@@ -283,7 +288,7 @@ class QOPTest(BitcoinTestFramework):
             return f
         mal = [("E signature byte 40", one(A, gap["mE"], "E"), flip_at(0, 40), "Witness program hash mismatch"),
                ("W chain value", one(A, gap["mW"], "W"), flip_at(0, 10 + 2 * NB), "QOP one-time signature invalid"),
-               ("W tree path node", one(T7, gap["mT"], "W", j=6), flip_at(1, 4 + 16 * 3), "Witness program hash mismatch")]
+               ("W tree path node", one(T7, gap["mT"], "W", j=3), flip_at(1, 4 + 16 * 3), "Witness program hash mismatch")]
         rm = [(n, self.accept(n0, t), self.mine(n0, [changed(t, fn)]), w) for n, t, fn, w in mal]
         self.check(all(a[0] and (not b[0]) and w in b[1] for _, a, b, w in rm),
                    "(8f) valid spend accepted, then the same transaction with one byte changed is rejected in a block: "
@@ -306,7 +311,7 @@ class QOPTest(BitcoinTestFramework):
                    f"starting 0x50: accepted {r_g1}, mined {rg1[0]}")
 
         # (7) activation on node 1 (height 300)
-        G1 = Address(b"g")
+        G1 = Address(b"g", tree_h=3)
         c1 = [self.fund(n1, G1.spk) for _ in range(3)]
         tr1 = taproot_construct((th(b"ik", b"1") * G).to_bytes_xonly(), [("t", CScript([OP_TRUE]))])
         pre_v1, pre_wsh = self.fund(n1, tr1.scriptPubKey), self.fund(n1, OUT_SPK)

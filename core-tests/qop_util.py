@@ -47,8 +47,26 @@ def per_input(stack):
 
 
 # ---- E: Schnorr with key recovery (spec 3.1) ----
+def gate_hash(kappa):
+    return tagged(b"QOP/gate", kappa)[:16]
+
+
+def sib(x16):
+    """H_QOP/sib: the node a W leaf enters the tree through, and the one E's pair form names (spec 2 step 5)."""
+    return tagged(b"QOP/sib", x16)
+
+
+def e_tilde(control):
+    """c~: E's control block with the gate kappa (bytes 1..17) replaced by g = H_QOP/gate(kappa)[0:16]."""
+    return control[:1] + gate_hash(control[1:17]) + control[17:]
+
+
+def e_leaf_hash(P33, kappa):
+    return leaf_hash(LEAF_E, P33 + gate_hash(kappa))
+
+
 def challenge(rx, m, control):
-    return th(b"QOP/challenge", rx + ser_string(control) + m)
+    return th(b"QOP/challenge", rx + ser_string(e_tilde(control)) + m)
 
 
 def e_pub(x):
@@ -56,7 +74,7 @@ def e_pub(x):
 
 
 def e_sign(x, m, control, hash_type=None):
-    k = th(b"QOP test nonce", x.to_bytes(32, "big") + m + control)
+    k = th(b"QOP test nonce", x.to_bytes(32, "big") + m + control)       # control: the block as it appears in the witness
     R = k * G
     if not R.y.is_even():
         k = ORDER - k
@@ -75,6 +93,9 @@ def digits(ps, rho, m, ctr):
     return tagged(b"QOP/digits", ps + rho + m + ctr.to_bytes(2, "big"))[:NL]
 
 
+SIGNED = {}       # W key -> the one message it has signed (test audit)
+
+
 class WKey:
     def __init__(self, seed, sib16=None, suffix=b"", ps=None):
         """Leaf: ps = H(sibs || suffix)[:16], sibs = c[1:] (all siblings), suffix b"" (single) or be32(j) (tree). Opcode single key: ps given directly."""
@@ -90,6 +111,9 @@ class WKey:
         self.key = tagged(b"QOP/key", self.ps + tips)
 
     def sign(self, m, hash_type=None):
+        # honest signer: a key signs one message, and the identical message again (same counter, same bytes), never another
+        prior = SIGNED.setdefault(self.key, m)
+        assert prior == m, "honest signer violated: one W key asked to sign two different messages"
         c = 0
         while sum(digits(self.ps, self.rho, m, c)) != NS:
             c += 1
@@ -105,12 +129,14 @@ class WKey:
 
 class WTree:
     """Tree form of a W leaf (spec 3.2): 2^h one-time keys under one 32-byte content."""
-    def __init__(self, seed, sib16, h, pt=None, w=16):
-        """Leaf: keys from sib16 = c[1:] (all siblings), pt = H(c[1:])[:16]. Opcode (bip/qop-scripts.md section 1): sib16 = pt = pubkey[0:16]. Nodes are w = 16 bytes."""
-        self.h = h; self.w = w
+    def __init__(self, seed, sib16, h, pt=None, w=16, cert=False):
+        """Leaf: keys from sib16 = c[1:] (all siblings), pt = H(c[1:])[:16]. Opcode (bip/qop-scripts.md section 1): sib16 = pt = pubkey[0:16]. Nodes are w = 16 bytes.
+        cert: the last position holds the certificate key of the dated form (spec 3.2.1), leaf tag QOP/certleaf; keys[-1] is that key."""
+        self.h = h; self.w = w; self.cert = cert
         self.pt = pt if pt is not None else tagged(b"QOP/seed", sib16)[:16]
         self.keys = [WKey(seed + j.to_bytes(4, "big"), sib16, j.to_bytes(4, "big")) for j in range(2 ** h)]
-        level = [tagged(b"QOP/leaf", self.pt + j.to_bytes(4, "big") + k.key)[:w] for j, k in enumerate(self.keys)]
+        level = [tagged(b"QOP/certleaf" if cert and j == 2 ** h - 1 else b"QOP/leaf", self.pt + j.to_bytes(4, "big") + k.key)[:w]
+                 for j, k in enumerate(self.keys)]
         self.levels = [level]
         for l in range(1, h + 1):
             prev = self.levels[-1]
@@ -123,22 +149,24 @@ class WTree:
 
 
 class Address:
-    """Default tree [E, W], both siblings full length. tree_h: None for a single W key, else 2^tree_h keys."""
-    def __init__(self, tag, tree_h=None):
+    """Default tree [E, W]: E's control block is the 33-byte pair form, W's is 0xe5 || h_E. tree_h = 0 builds a single W key, which no longer spends; else 2^tree_h keys (default 1),
+    the last of them the certificate key of the dated form (positions 0 .. 2^tree_h - 2 are ordinary)."""
+    def __init__(self, tag, tree_h=1, cert=True):
         self.x = th(b"QOP test E", tag)
         self.P = e_pub(self.x)
-        self.hE = leaf_hash(LEAF_E, self.P)
+        self.kappa = tagged(b"QOP/wallet/gate", b"QOP test W " + tag)[:16]
+        self.hE = e_leaf_hash(self.P, self.kappa)
         self.tree_h = tree_h
         if tree_h:
-            self.W = WTree(b"QOP test W " + tag, self.hE, tree_h)
+            self.W = WTree(b"QOP test W " + tag, self.hE, tree_h, cert=cert)   # wallet trees hold the certificate key last
             self.w_content = self.W.content
         else:
             self.W = WKey(b"QOP test W " + tag, self.hE)
             self.w_content = self.W.key
         self.hW = leaf_hash(LEAF_W, self.w_content)
-        self.root = branch(self.hE, self.hW)
+        self.root = branch(self.hE, sib(self.hW[:16]))
         self.spk = program_spk(self.root)
-        self.e_ctrl = bytes([LEAF_E | 1]) + self.hW
+        self.e_ctrl = bytes([LEAF_E | 1]) + self.kappa + self.hW[:16]       # pair form, 33 bytes
         self.w_ctrl = bytes([LEAF_W | 1]) + self.hE
 
     def e_witness(self, m, hash_type=None):
@@ -262,3 +290,45 @@ class SparseWTree:
 
     def sign(self, m, hash_type=None):
         return self.key.sign(m, hash_type)
+
+
+# ---- dated-form mutations (spec 3.2.1): the stack is sig, dpath, esig, epath, csig, path, control
+
+def mutate_dated(st, rng):
+    """Edit the witness stack of a dated spend in place, by bytes alone (never by signing again). Returns the mutation's name."""
+    n = min(len(st), 7)
+    if n < 7:
+        return "d_short"
+    op = rng.choice(["flip", "flip", "index", "index", "trunc", "extend", "node_cut", "node_add", "swap", "empty", "copy", "hash", "drop", "insert"])
+    if op == "flip":
+        k = rng.randrange(7)
+        if st[k]:
+            b = bytearray(st[k]); b[rng.randrange(len(b))] ^= 1 << rng.randrange(8); st[k] = bytes(b)
+    elif op == "index":
+        k = rng.choice([1, 3, 5])
+        if len(st[k]) >= 4:
+            old = int.from_bytes(st[k][:4], "big")
+            new = rng.choice([(old + 1) % 2 ** 32, (old - 1) % 2 ** 32, 0, 2 ** 14, 2 ** 14 - 1, 0xffffffff, rng.randrange(2 ** 32)])
+            st[k] = new.to_bytes(4, "big") + st[k][4:]
+    elif op == "trunc":
+        k = rng.randrange(7); st[k] = st[k][:max(0, len(st[k]) - rng.randint(1, 16))]
+    elif op == "extend":
+        k = rng.randrange(7); st[k] = st[k] + rng.randbytes(rng.randint(1, 16))
+    elif op == "node_cut":
+        k = rng.choice([1, 3, 5]); st[k] = st[k][:-16]
+    elif op == "node_add":
+        k = rng.choice([1, 3, 5]); st[k] = st[k] + rng.randbytes(16)
+    elif op == "swap":
+        a, b = rng.choice([(0, 2), (0, 4), (2, 4), (1, 3), (1, 5), (3, 5)]); st[a], st[b] = st[b], st[a]
+    elif op == "empty":
+        st[rng.randrange(7)] = b""
+    elif op == "copy":
+        a, b = rng.sample(range(6), 2); st[a] = st[b]
+    elif op == "hash":
+        k = rng.choice([0, 2, 4]); t = rng.choice([0x00, 0x01, 0x02, 0x03, 0x04, 0x81])
+        st[k] = (st[k][:266] + bytes([t])) if rng.random() < 0.7 else st[k] + bytes([t])
+    elif op == "drop":
+        del st[rng.randrange(6)]
+    else:
+        st.insert(rng.randrange(7), rng.randbytes(rng.choice([0, 16, 32])))
+    return "d_" + op

@@ -15,6 +15,8 @@
 - [An address, step by step](walkthrough.md)
 - [Scripts, multisig and Lightning](scripts.md)
 - [Using it day to day](wallet.md)
+- [Moving a wallet over](moving.md)
+- [Before any break](today.md)
 - [Getting it into Bitcoin](deployment.md)
 
 # Implementing it

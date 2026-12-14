@@ -6,7 +6,11 @@ OP_CHECKSIGQOP, unknown leaf versions, followers behind a transaction-wide lead)
 trees and tall W trees. About 70% are then mutated after honest signing (witness bytes, or the transaction around them).
 The reference and the Rust verifier look at version 3 inputs only, so the generator re-verifies the version 1 inputs itself
 (BIP 340 over BIP 341's message) and folds that into their verdicts. Disagreements are written to fuzz_disagreements.json.
+Dated-form spends (spec 3.2.1) are part of the mix: valid ones, every item of one mutated, creation heights of the spent coins at
+T - 102 .. T - 98 for the lead and its followers and spends at heights T - 2 .. T + 2, dated leads beside ordinary and E inputs. The dated trees come from the cache
+(QOP_DATED_CACHE) and every dated signature takes a day key of its own; mutations edit bytes only.
 Seed and case count come from QOP_FUZZ_SEED / QOP_FUZZ_N."""
+import hashlib
 import json
 import os
 import random
@@ -16,9 +20,10 @@ import time
 
 sys.path.insert(0, os.environ.get("QOP_REF_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "reference", "python")))
 import qop_ref  # noqa: E402
+import qop_sign  # noqa: E402
 
-from qop_util import (LEAF_E, LEAF_TS, LEAF_W, OP_CHECKSIGQOP, ORDER, OUT_SPK, TXWIDE, ScriptKey, SparseScriptKey, SparseWTree, WKey, WTree,  # noqa: E402
-                       branch, e_pub, e_sign, leaf_hash, program_spk, tagged, th, txwide_msg)
+from qop_util import (e_leaf_hash, sib, LEAF_E, LEAF_TS, LEAF_W, OP_CHECKSIGQOP, ORDER, OUT_SPK, TXWIDE, ScriptKey, SparseScriptKey, SparseWTree, WKey, WTree,  # noqa: E402
+                       branch, e_pub, e_sign, leaf_hash, mutate_dated, program_spk, tagged, th, txwide_msg)
 from test_framework.blocktools import COINBASE_MATURITY  # noqa: E402
 from test_framework.crypto.secp256k1 import G  # noqa: E402
 from test_framework.key import compute_xonly_pubkey, sign_schnorr, tweak_add_privkey, verify_schnorr  # noqa: E402
@@ -68,7 +73,8 @@ class FAddr:
         P = e_pub(self.x)
         e_sibs = [rng.randbytes(32) for _ in range(p)]
         w_sibs = [rng.randbytes(32) for _ in range(q)]
-        t_e = fold(leaf_hash(LEAF_E, P), e_sibs)
+        kappa = tagged(b"QOP fuzz kappa", tag)[:16]
+        t_e = fold(e_leaf_hash(P, kappa), e_sibs)
         c1 = b"".join(w_sibs) + t_e
         seed = b"QOP fuzz W " + tag
         self.w_form, self.h, self.j = w_form, h, j
@@ -81,9 +87,11 @@ class FAddr:
         else:
             self.W = SparseWTree(seed, c1, h, j)
             content = self.W.content
-        t_w = fold(leaf_hash(LEAF_W, content), w_sibs)
+        w_leaf = leaf_hash(LEAF_W, content)
+        t_w = fold(sib(w_leaf[:16]), w_sibs)                # W enters its subtree through H_QOP/sib
         self.spk = bytes(program_spk(branch(t_e, t_w)))
-        self.e_ctrl = bytes([LEAF_E | 1]) + b"".join(e_sibs) + t_w
+        # E: the 33-byte pair form when W is its only sibling, else the tree form (17 + 32 d bytes)
+        self.e_ctrl = bytes([LEAF_E | 1]) + kappa + (w_leaf[:16] if p == 0 and q == 0 else b"".join(e_sibs) + t_w)
         self.w_ctrl = bytes([LEAF_W | 1]) + c1
         self.m_e, self.m_w = p + 1, q + 1
 
@@ -108,6 +116,7 @@ class Slot:
         self.ok = True          # the generator's own expectation for this input alone
         self.grp = None
         self.tags = set()
+        self.aidx = None        # dated: index of its address; day and horizon T once planned
 
 
 class QOPFuzz(BitcoinTestFramework):
@@ -123,15 +132,44 @@ class QOPFuzz(BitcoinTestFramework):
         tx.vout = [CTxOut(v, s) for v, s in zip(values, spks)]
         self.chg_val -= sum(values)
         tx.vout.append(CTxOut(self.chg_val, TRUE_SPK))
+        self.tick()
         self.generateblock(self.nodes[0], "raw(51)", [tx.serialize().hex()])
         t = tx.txid_int
         self.chg = COutPoint(t, len(spks))
+        hgt = self.nodes[0].getblockcount()
+        for k in range(len(spks)):
+            self.hmap[(t, k)] = hgt
         return [(COutPoint(t, k), tx.vout[k]) for k in range(len(spks))]
+
+    def tick(self):
+        """Mock time runs ahead of the chain, so tens of thousands of blocks stay inside the two-hour future limit."""
+        self.nodes[0].setmocktime(self.t_base + 3 * self.nodes[0].getblockcount())
+
+    def mine_to(self, height):
+        node = self.nodes[0]
+        if height > node.getblockcount():
+            self.tick()
+            self.generatetodescriptor(node, height - node.getblockcount(), "raw(51)", sync_fun=self.no_op)
 
     def run_test(self):
         node = self.nodes[0]
         seed = int(os.environ.get("QOP_FUZZ_SEED", "1")); n_cases = int(os.environ.get("QOP_FUZZ_N", "100"))
         rng = random.Random(seed)
+        self.hmap = {}
+        self.t_base = int(time.time())
+        # Dated addresses: the first two have trees in the cache already (the dated functional test's, and the host vectors' honest
+        # base), the others are this test's own. Days 0 to 10 are taken by those two, so the fuzz signs at day 11 and later
+        # (horizon T = 144 t on this chain, B0 = 0). Every dated owner (a single or a lead) takes an (address, window) pair never
+        # used before: one day key, one signature.
+        def sk_of(tag):
+            return int.from_bytes(hashlib.sha256(b"host-vec-sk-" + tag).digest(), "big") % (2 ** 255) + 1
+        DADDR = [qop_sign.Address(0x7ea1, b"dated functional test", 2), qop_sign.Address(sk_of(b"dated-form"), b"host-vec-seed-dated-form", 2),
+                 qop_sign.Address(sk_of(b"fuzz-dated-3"), b"fuzz-dated-seed-3", 2), qop_sign.Address(sk_of(b"fuzz-dated-4"), b"fuzz-dated-seed-4", 2)]
+        KD = len(DADDR)
+        DAY0 = 11
+        cur = [-1]              # the open dated window: its coins are funded (heights T-102 .. T-98) and the tip is at T - 3 or later
+        day_used = set()        # (address index, window) pairs that have signed
+        bank = {}               # (window, address index, d) -> unspent coins created at height T + d, T = 144 (DAY0 + window)
         # warm: before half the mutated cases, the honest transaction is checked first, which stores its checks in the
         # signature cache; the mutated one must then be judged again, not served from the cache.
         # Its own RNG, so a seed builds the same cases with or without it.
@@ -139,6 +177,7 @@ class QOPFuzz(BitcoinTestFramework):
         self.log.info(f"seed {seed}, {n_cases} cases")
         # Fund the anyone-can-spend chain from 300 mature coinbases (about 11,250 BTC on regtest, enough for several
         # hundred thousand cases; one 50 BTC coinbase ran out near case 3,600).
+        self.tick()
         hashes = self.generatetodescriptor(node, COINBASE_MATURITY + 300, "raw(51)")[:300]
         pool = CTransaction()
         pool.version = 2
@@ -152,6 +191,24 @@ class QOPFuzz(BitcoinTestFramework):
         self.generateblock(node, "raw(51)", [pool.serialize().hex()])
         self.chg = COutPoint(pool.txid_int, 0)
         rust_bin = os.environ.get("QOP_RUST_BIN")
+        # A dated window w has horizon T = 144 (DAY0 + w). Its coins are created at heights T-102 .. T-98 (T - 100 and two either side)
+        # when the window opens, and the chain is then taken to T - 3, so the first spends come at T - 2 and later: both halves of
+        # the dated rule (spend at T or above, coins at T - 100 or below) are met and missed by a few blocks. A window ends when its
+        # four (address, window) day keys are used; the next window opens at the next day the chain has not passed.
+        def open_window():
+            w = cur[0] + 1
+            while 144 * (DAY0 + w) - 103 < node.getblockcount():
+                w += 1
+            T = 144 * (DAY0 + w)
+            for d in (-2, -1, 0, 1, 2):
+                self.mine_to(T - 100 + d - 1)
+                assert node.getblockcount() == T - 100 + d - 1
+                spks = [a.spk for a in DADDR for _ in range(12)]
+                cs = self.fund(spks, [rng.randint(150_000, 400_000) for _ in spks])
+                for ai in range(KD):
+                    bank[(w, ai, d)] = cs[12 * ai:12 * (ai + 1)]
+            self.mine_to(T - 3)
+            cur[0] = w
         cnt = [0]
 
         def uniq(what):
@@ -166,15 +223,15 @@ class QOPFuzz(BitcoinTestFramework):
             elif r < 0.8:
                 p, q = rng.randint(0, 5), rng.randint(0, 5)
             else:
-                p, q = rng.choice([127, rng.randint(0, 127)]), rng.randint(0, 3)
+                p, q = rng.choice([126, rng.randint(0, 126)]), rng.randint(0, 3)
                 if rng.random() < 0.5:
                     p, q = q, p
             r = rng.random()
-            if r < 0.45:
-                return FAddr(uniq(b"a"), rng, "single", p, q)
+            if r < 0.08:
+                return FAddr(uniq(b"a"), rng, "single", p, q)       # the single form no longer spends; the model expects a failure
             if r < 0.6:
                 h = rng.randint(1, 2)
-                return FAddr(uniq(b"a"), rng, "dense", p, q, h, rng.randrange(2 ** h))
+                return FAddr(uniq(b"a"), rng, "dense", p, q, h, rng.randrange(2 ** h - 1))     # ordinary positions only
             h = rng.choice([24, rng.randint(1, 24)])
             return FAddr(uniq(b"a"), rng, "sparse", p, q, h, rng.choice([2 ** h - 1, 0, rng.randrange(2 ** h)]))
 
@@ -221,7 +278,7 @@ class QOPFuzz(BitcoinTestFramework):
                 return CScript(ops)
             s.script_for = script_for
             if mode == "budget":
-                # dummy witness sizes: pick r around the edge 315 r <= 50 + witness size
+                # dummy witness sizes: pick r around the edge (315 + len(path)//4) r <= 50 + witness size
                 ht0 = rng.choice(HT_CHOICES)
                 k0 = keys[0][0]
                 plen = 4 + 16 * k0.h if hasattr(k0, "h") else (4 + 16 * k0.tree_h if k0.tree_h else 0)
@@ -229,7 +286,7 @@ class QOPFuzz(BitcoinTestFramework):
                 def wsz(r):
                     return wit_size([bytes(266 + (ht0 is not None)), bytes(plen), bytes(len(script_for(r))), bytes(s.ctrl_len)]
                                     + ([bytes(1)] if s.annex else []))
-                rmax = max([r for r in range(1, 60) if 315 * r <= 50 + wsz(r)] or [1])
+                rmax = max([r for r in range(1, 60) if (315 + plen // 4) * r <= 50 + wsz(r)] or [1])
                 s.r = max(1, rmax + rng.choice([-1, 0, 0, 1, 2]))
                 s.edge_ht = ht0
             s.script = bytes(script_for(s.r))
@@ -251,6 +308,14 @@ class QOPFuzz(BitcoinTestFramework):
             elif kind in ("E", "W"):
                 s.addr = addr or make_efaddr()
                 s.spk = s.addr.spk
+                if kind == "W" and role != "follower" and s.addr.w_form == "single":
+                    s.ok = False
+            elif kind == "D":
+                s.aidx, s.w = addr
+                s.addr = DADDR[s.aidx]
+                s.spk = s.addr.spk
+                s.day = DAY0 + s.w
+                s.T = 144 * s.day
             elif kind == "TS":
                 make_ts(s)
             elif kind == "UNK":
@@ -267,12 +332,34 @@ class QOPFuzz(BitcoinTestFramework):
         def rand_annex():
             return b"\x50" + rng.randbytes(rng.randint(0, 99))
 
+        def pick_owner(used_d):
+            """A free (address, window) pair for a dated single or lead, an address not yet used by this transaction; None when all are spent."""
+            free = [(a, cur[0]) for a in range(KD) if a not in used_d and (a, cur[0]) not in day_used]
+            if not free:
+                return None
+            a, w = rng.choice(free)
+            day_used.add((a, w)); used_d.add(a)
+            return a, w
+
+        def plan_dated(slots, values):
+            """Take the coins of the dated inputs (a dated single or lead and its followers) from the bank: created at heights
+            T-2 .. T+2 around the horizon T of the day the lead signs for."""
+            out = {}
+            wts = {-2: 30, -1: 40, 0: 12, 1: 11, 2: 7}
+            for s in slots:
+                if s.kind == "D":
+                    ds = [d for d in wts if bank[(s.w, s.aidx, d)]]
+                    s.d = rng.choices(ds, [wts[d] for d in ds])[0]
+                    out[id(s)] = bank[(s.w, s.aidx, s.d)].pop()
+            return out
+
         # ---- one honest transaction ----
         def build(ci):
             n = rng.randint(2, 8)
             slots = []
             tags = set()
             budget = n
+            used_d = set()
             n_groups = rng.choice([0, 0, 1, 1, 1, 2]) if n >= 3 else rng.choice([0, 1])
             groups = []
             for g in range(n_groups):
@@ -287,9 +374,18 @@ class QOPFuzz(BitcoinTestFramework):
                         scen, f = "ok", max(0, f)
                     if need + f > budget:
                         continue
-                kind = rng.choice(["E", "W"])
-                A = make_efaddr()
-                B = make_efaddr() if scen == "other_addr" else A
+                kind = rng.choice(["E", "W", "E", "W", "D"])
+                owner = pick_owner(used_d) if kind == "D" else None
+                if kind == "D" and owner is None:
+                    kind = "E"
+                if kind == "D":
+                    if scen == "two_leads":
+                        scen, f = "ok", max(f, 1)
+                    A = owner
+                    B = (rng.choice([a for a in range(KD) if a != A[0]]), cur[0]) if scen == "other_addr" else A
+                else:
+                    A = make_efaddr()
+                    B = make_efaddr() if scen == "other_addr" else A
                 members = []
                 for _ in range(need):
                     members.append(make_slot(kind, "lead", A))
@@ -302,10 +398,15 @@ class QOPFuzz(BitcoinTestFramework):
                 slots += members
                 tags |= {"txwide_" + scen}
             while len(slots) < n:
-                kind = rng.choices(["v1", "E", "W", "TS", "UNK", "WSH"], [25, 18, 20, 20, 12, 3])[0]
+                kind = rng.choices(["v1", "E", "W", "TS", "UNK", "WSH", "D"], [25, 18, 20, 20, 12, 3, 5])[0]
+                owner = pick_owner(used_d) if kind == "D" else None
+                if kind == "D" and owner is None:
+                    kind = "E"
                 if kind == "WSH" and len(slots) == n - 1 and all(x.kind == "WSH" for x in slots):
                     kind = "v1"
                 addr = None
+                if kind == "D":
+                    addr = owner
                 if kind == "E":
                     prior = [x for x in slots if x.kind == "E" and x.role == "single"]
                     addr = prior[0].addr if prior and rng.random() < 0.25 else None
@@ -320,7 +421,13 @@ class QOPFuzz(BitcoinTestFramework):
                     slots[p] = m
             # funding
             values = [rng.randint(150_000, 400_000) for _ in slots]
-            coins = self.fund([s.spk for s in slots], values)
+            coin_of = plan_dated(slots, values)
+            rest = [s for s in slots if id(s) not in coin_of]
+            if rest:
+                for s, c in zip(rest, self.fund([s.spk for s in rest], [values[slots.index(s)] for s in rest])):
+                    coin_of[id(s)] = c
+            coins = [coin_of[id(s)] for s in slots]
+            values = [c[1].nValue for c in coins]
             fee = 100_000
             tx = CTransaction()
             tx.version = rng.choice(VERSIONS)
@@ -360,6 +467,24 @@ class QOPFuzz(BitcoinTestFramework):
             for i, s in enumerate(slots):
                 if s.role == "follower":
                     ok = ok and s.spk in facts and facts[s.spk] < i
+            # dated rule (spec 3.2.1, section 5): the spend (the next block) is at height T or above, and the coin of a dated spend, and
+            # of each follower of a dated lead, was created at T - 100 or below, T the horizon of the lead's day
+            spend_h = node.getblockcount() + 1
+            for i, s in enumerate(slots):
+                if s.kind == "D" and s.role != "follower":
+                    h = self.hmap[(coins[i][0].hash, coins[i][0].n)]
+                    tags.add("D_" + s.role)
+                    tags.add("age_ok" if h <= s.T - 100 else "age_late")
+                    tags.add("spend_ok" if spend_h >= s.T else "spend_early")
+                    ok = ok and h <= s.T - 100 and spend_h >= s.T
+                    if s.role == "lead":
+                        for j, f in enumerate(slots):
+                            if f.role == "follower" and f.spk == s.spk and j > i:
+                                hf = self.hmap[(coins[j][0].hash, coins[j][0].n)]
+                                tags.add("D_follower_ok" if hf <= s.T - 100 else "D_follower_late")
+                                ok = ok and hf <= s.T - 100
+            if ok and any(s.kind == "D" for s in slots):
+                tags.add("D_expect_valid")
             return tx, coins, slots, tags, ok
 
         def pick_ht(s, i, nouts):
@@ -382,10 +507,11 @@ class QOPFuzz(BitcoinTestFramework):
                 ht = pick_ht(s, i, nouts)
                 m = TaprootSignatureHash(tx, spent, ht or 0, i, scriptpath=False, annex=ann)
                 st = [sign_schnorr(s.priv, m) + (bytes([ht]) if ht else b"")]
-            elif s.kind in ("E", "W"):
+            elif s.kind in ("E", "W", "D"):
                 ht = TXWIDE if s.role == "lead" else pick_ht(s, i, nouts)
                 m = txw(tx, spent) if ht == TXWIDE else TaprootSignatureHash(tx, spent, ht or 0, i, scriptpath=False, annex=ann)
-                st = s.addr.e_wit(m, ht) if s.kind == "E" else s.addr.w_wit(m, ht)
+                st = (s.addr.e_wit(m, ht) if s.kind == "E" else s.addr.w_wit(m, ht) if s.kind == "W"
+                      else s.addr.dated_witness(m, 0, s.day, ht or 0))
             elif s.kind == "TS":
                 def msg(ht):
                     return TaprootSignatureHash(tx, spent, ht or 0, i, scriptpath=True, leaf_script=s.script, leaf_ver=LEAF_TS,
@@ -397,7 +523,7 @@ class QOPFuzz(BitcoinTestFramework):
                     st = s.keys[0][1](msg(ht), ht) + [s.script, s.ctrl]
                     if ann:
                         st = st + [ann]
-                    fits = 315 * s.r <= 50 + wit_size(st)
+                    fits = (315 + len(st[1]) // 4) * s.r <= 50 + wit_size(st)   # qop-scripts section 1: the path is charged
                     s.tags.add("budget_in" if fits else "budget_over")
                     s.ok = s.ok and fits
                     return st
@@ -408,7 +534,11 @@ class QOPFuzz(BitcoinTestFramework):
                         ht = pick_ht(s, i, nouts)
                         items += s.keys[idx][1](msg(ht), ht)
                     else:
-                        items += [b"", rng.randbytes(rng.choice([0, 0, rng.randint(0, 30)]))]
+                        pad = rng.randbytes(rng.choice([0, 0, rng.randint(0, 30)]))
+                        if pad:   # qop-scripts section 1: an empty sig fails unless its path is empty too
+                            s.ok = False
+                            s.tags.add("dissat_path")
+                        items += [b"", pad]
                 if s.mode == "hyb":
                     ht = pick_ht(s, i, nouts)
                     items.append(sign_schnorr(s.x.to_bytes(32, "big"), msg(ht)) + (bytes([ht]) if ht else b""))
@@ -493,10 +623,17 @@ class QOPFuzz(BitcoinTestFramework):
             for _ in range(rng.choice([1, 1, 1, 2])):
                 # recomputed per op: "reorder" permutes slots, and a stale list would aim v3/v1 mutations at the WSH input
                 real = [i for i, s in enumerate(slots) if s.kind != "WSH"]
-                op = rng.choice(["witness"] * 5 + ["reorder", "dropwit", "dupwit", "swapwit", "annex", "annex", "amount", "sequence",
+                op = rng.choice(["witness"] * 5 + ["dated"] * 3 + ["reorder", "dropwit", "dupwit", "swapwit", "annex", "annex", "amount", "sequence",
                                                    "locktime", "version", "outspk", "qop_ht04"])
+                if op == "dated":
+                    dat = [i for i, s in enumerate(slots) if s.kind == "D" and s.role != "follower"]
+                    op = "witness" if not dat else op
+                    if dat:
+                        ops.append(mutate_dated(tx.wit.vtxinwit[rng.choice(dat)].scriptWitness.stack, rng))
                 if op == "witness":
                     ops.append(mutate_witness(tx, rng.choice(real)))
+                elif op == "dated":
+                    pass
                 elif op == "reorder":
                     perm = list(range(n)); rng.shuffle(perm)
                     if perm == list(range(n)):
@@ -572,9 +709,12 @@ class QOPFuzz(BitcoinTestFramework):
             return "+".join(ops) or "none"
 
         # ---- the three verdicts ----
-        def rust_valid(tx, spent_ref):
-            spent = json.dumps([{"amount": a, "script_pubkey": s.hex()} for a, s in spent_ref])
-            out = subprocess.run([rust_bin, "--case", tx.serialize().hex(), spent], capture_output=True, text=True, timeout=120)
+        def heights_of(coins):
+            return [self.hmap[(c[0].hash, c[0].n)] for c in coins]
+
+        def rust_valid(tx, spent_ref, hts):
+            spent = json.dumps([{"amount": a, "script_pubkey": s.hex(), "height": h} for (a, s), h in zip(spent_ref, hts)])
+            out = subprocess.run([rust_bin, "--case", tx.serialize().hex(), spent, str(node.getblockcount() + 1)], capture_output=True, text=True, timeout=120)
             return json.loads(out.stdout.strip().splitlines()[-1])["valid"]
 
         agree = disagree = valid_n = unsupported = 0
@@ -584,6 +724,8 @@ class QOPFuzz(BitcoinTestFramework):
         bad, exp_bad = [], []
         t0 = time.time()
         for case in range(n_cases):
+            if cur[0] < 0 or node.getblockcount() > 144 * (DAY0 + cur[0]) + 8 or all((a, cur[0]) in day_used for a in range(KD)):
+                open_window()
             tx, coins, slots, tags, expect = build(case)
             mutated = rng.random() < 0.7
             honest_hex = tx.serialize().hex()
@@ -607,12 +749,13 @@ class QOPFuzz(BitcoinTestFramework):
                         fi = warm_rng.choice(qin); st = ft.wit.vtxinwit[fi].scriptWitness.stack
                         b0 = bytearray(st[0]); b0[warm_rng.randrange(len(b0))] ^= 1 << warm_rng.randrange(8); st[0] = bytes(b0)
                         sp_f = [(o.nValue, bytes(o.scriptPubKey)) for o in honest_spent]
-                        res_f = qop_ref.validate_tx(qop_ref.parse_tx(ft.serialize()), sp_f)
+                        hts_f = heights_of(coins)
+                        res_f = qop_ref.validate_tx(qop_ref.parse_tx(ft.serialize()), sp_f, heights=hts_f, b0=0, block_height=node.getblockcount() + 1)
                         ref_f = res_f["valid"] and v1_ok(ft, honest_spent)
                         rust_f = ref_f
                         if rust_bin:
                             try:
-                                rust_f = rust_valid(ft, sp_f) and v1_ok(ft, honest_spent)
+                                rust_f = rust_valid(ft, sp_f, hts_f) and v1_ok(ft, honest_spent)
                             except Exception:
                                 rust_f = None
                         try:
@@ -634,7 +777,8 @@ class QOPFuzz(BitcoinTestFramework):
             spent = [c[1] for c in coins]
             spent_ref = [(o.nValue, bytes(o.scriptPubKey)) for o in spent]
             txhex = tx.serialize().hex()
-            res = qop_ref.validate_tx(qop_ref.parse_tx(tx.serialize()), spent_ref)
+            hts = heights_of(coins)
+            res = qop_ref.validate_tx(qop_ref.parse_tx(tx.serialize()), spent_ref, heights=hts, b0=0, block_height=node.getblockcount() + 1)
             if any("unsupported" in r for r in res["inputs"]):
                 unsupported += 1
                 continue
@@ -643,7 +787,7 @@ class QOPFuzz(BitcoinTestFramework):
             rust_ok = ref_ok
             if rust_bin:
                 try:
-                    rust_ok = rust_valid(tx, spent_ref) and v1
+                    rust_ok = rust_valid(tx, spent_ref, hts) and v1
                 except Exception:
                     rust_ok = None
             try:
@@ -682,6 +826,8 @@ class QOPFuzz(BitcoinTestFramework):
         self.log.info("by mutation (cases, valid): " + ", ".join(f"{k} {v[0]}/{v[1]}" for k, v in sorted(by_mut.items())))
         for b in bad[:10]:
             self.log.info(f"DISAGREE case {b['case']} {b['tags']} mutation {b['mutation']}: node {b['node']} ref {b['ref']} rust {b['rust']} {b['ref_inputs']} tx {b['tx'][:200]}")
+        self.log.info(f"dated signing: {len(day_used)} day keys used in {cur[0] + 1} windows, signer violations {len(qop_sign.VIOLATIONS)}")
+        assert_equal(qop_sign.VIOLATIONS, [])
         assert_equal(disagree, 0)
         assert_equal(honest_rej + honest_unexp, 0)
 

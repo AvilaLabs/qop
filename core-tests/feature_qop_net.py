@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Minimal QOP node next to stock Bitcoin Core v32.1.0, and the instant-break model.
 Node 1 needs PREVIOUS_RELEASES_DIR with v32.1/bin."""
-from qop_util import (Address, LEAF_E, LEAF_TS, LEAF_W, NB, OUT_SPK, TXWIDE, ScriptKey, OP_CHECKSIGQOP, branch, e_sign, keypath_msg,
+import os
+
+from qop_util import (Address, sib, LEAF_E, LEAF_TS, LEAF_W, NB, OUT_SPK, TXWIDE, ScriptKey, OP_CHECKSIGQOP, branch, e_sign, keypath_msg,
                        leaf_hash, new_tx, program_spk, tagged, th, txwide_msg, w_recover_key)
 from test_framework.blocktools import COINBASE_MATURITY, add_witness_commitment, create_block, create_coinbase
 from test_framework.crypto.secp256k1 import G
@@ -48,14 +50,17 @@ class NetTest(BitcoinTestFramework):
         Wts = Address(b"n tsE W")                       # reuse its W key object below with E' as the sibling
         from qop_util import WKey
         hEs = leaf_hash(LEAF_TS, bytes(es)); Wk = WKey(b"n tsE W seed", hEs); hWk = leaf_hash(LEAF_W, Wk.key)
-        tse_spk = program_spk(branch(hEs, hWk))
+        tse_spk = program_spk(branch(hEs, sib(hWk[:16])))
         coins = {"A": [self.fund(A.spk) for _ in range(3)], "B": [self.fund(B.spk) for _ in range(3)], "T": [self.fund(T.spk)],
                  "D": [self.fund(D.spk) for _ in range(2)], "MS": [self.fund(ms_spk)], "TSE": [self.fund(tse_spk)]}
-        Leak, Hid = Address(b"n leak"), Address(b"n hidden")
-        coins["LEAK"] = [self.fund(Leak.spk)]; coins["HID"] = [self.fund(Hid.spk)]
+        Leak, Hid, Gate = Address(b"n leak"), Address(b"n hidden"), Address(b"n gate")
+        coins["LEAK"] = [self.fund(Leak.spk)]; coins["HID"] = [self.fund(Hid.spk)]; coins["GATE"] = [self.fund(Gate.spk)]
         self.generatetodescriptor(n0, COINBASE_MATURITY, "raw(51)")
 
-        def one(addr, coin, kind, j=0):
+        used = {}
+        def one(addr, coin, kind, j=None):
+            if kind == "W" and j is None:         # each W position signs one message once
+                j = used.get(id(addr), 0); used[id(addr)] = j + 1
             tx = new_tx([coin], 30_000); m = keypath_msg(tx, [coin[1]], 0)
             tx.wit.vtxinwit[0].scriptWitness.stack = addr.e_witness(m) if kind == "E" else addr.w_witness(m, None, j)
             return tx
@@ -76,7 +81,7 @@ class NetTest(BitcoinTestFramework):
         def tse_spend(coin):
             tx = new_tx([coin], 30_000)
             m = TaprootSignatureHash(tx, [coin[1]], 0, 0, scriptpath=True, leaf_script=es, leaf_ver=LEAF_TS, codeseparator_pos=0xffffffff)
-            tx.wit.vtxinwit[0].scriptWitness.stack = [sign_schnorr(xe.to_bytes(32, "big"), m), bytes(es), bytes([LEAF_TS | 1]) + hWk]
+            tx.wit.vtxinwit[0].scriptWitness.stack = [sign_schnorr(xe.to_bytes(32, "big"), m), bytes(es), bytes([LEAF_TS | 1]) + sib(hWk[:16])]
             return tx
 
         # (1)
@@ -107,15 +112,22 @@ class NetTest(BitcoinTestFramework):
         self.connect_nodes(0, 1)
 
         # (5) instant break: the attacker turns any public key it learns into its private key
-        def attack(addr, coin, P_known):
+        def attack(addr, coin, P_known, kappa):
             ow = one(addr, coin, "W")
             wid = n0.sendrawtransaction(ow.serialize().hex())
-            sig, ctrl = ow.wit.vtxinwit[0].scriptWitness.stack
+            sig, path, ctrl = ow.wit.vtxinwit[0].scriptWitness.stack
             m = keypath_msg(ow, [coin[1]], 0)
-            ps = tagged(b"QOP/seed", ctrl[1:])[:16]
-            hW = leaf_hash(LEAF_W, w_recover_key(sig[:266], m, ps))           # learned from the mempool
+            pt = tagged(b"QOP/seed", ctrl[1:])[:16]
+            K = w_recover_key(sig[:266], m, tagged(b"QOP/seed", ctrl[1:] + path[:4])[:16])
+            j, h = int.from_bytes(path[:4], "big"), (len(path) - 4) // 16
+            r = tagged(b"QOP/leaf", pt + path[:4] + K)[:16]
+            for l in range(1, h + 1):                                          # the tree content, from the key and the path
+                nd = path[4 + 16 * (l - 1):4 + 16 * l]
+                lr = (r, nd) if (j >> (l - 1)) & 1 == 0 else (nd, r)
+                r = tagged(b"QOP/node", pt + bytes([l]) + (j >> l).to_bytes(4, "big") + lr[0] + lr[1])[:16]
+            hW = leaf_hash(LEAF_W, tagged(b"QOP/tree", pt + bytes([h]) + r))   # learned from the mempool
             at = new_tx([coin], 80_000, ATTACKER_SPK); ma = keypath_msg(at, [coin[1]], 0)
-            e_ctrl = bytes([LEAF_E | 1]) + hW
+            e_ctrl = bytes([LEAF_E | 1]) + kappa + hW[:16]
             x = addr.x if P_known else th(b"attacker", b"own key")            # the break only works on a key it has seen
             at.wit.vtxinwit[0].scriptWitness.stack = [e_sign(x, ma, e_ctrl), e_ctrl]
             try:
@@ -126,9 +138,13 @@ class NetTest(BitcoinTestFramework):
             stolen = ok and n0.getrawtransaction(aid, True).get("confirmations", 0) >= 1
             owner = (not ok) and n0.getrawtransaction(wid, True).get("confirmations", 0) >= 1
             return stolen, owner, aid
-        sa, oa, _ = attack(Leak, coins["LEAK"][0], True)
-        sb, ob, why = attack(Hid, coins["HID"][0], False)
-        self.check(sa and (not sb) and ob, f"(5) instant break: P known -> stolen ({sa}); P hidden -> attacker rejected ({why}), owner's W spend mined ({ob})")
+        # the gate: a W spend shows h_E's partner x16 but not kappa, so P (and its key) alone no longer break the address
+        sg, og, wg = attack(Leak, coins["LEAK"][0], True, os.urandom(16))              # P known, kappa guessed
+        sa, oa, _ = attack(Gate, coins["GATE"][0], True, Gate.kappa)                    # P known, kappa leaked too
+        sb, ob, why = attack(Hid, coins["HID"][0], False, Hid.kappa)                    # kappa leaked, P hidden
+        self.check((not sg) and og and sa and (not sb) and ob,
+                   f"(5) race against the owner's W spend: P known, kappa guessed -> attacker rejected ({wg}), owner mined ({og}); "
+                   f"P and kappa known -> replacement accepted and mined ({sa}); P hidden -> attacker rejected ({why}), owner mined ({ob})")
 
         failed = [mm for ok, mm in RESULTS if not ok]
         self.log.info(f"{'ALL CHECKS PASSED' if not failed else 'SOME CHECKS FAILED'} ({len(failed)} failed of {len(RESULTS)})")

@@ -3,7 +3,7 @@
 Honest signers; the attacker only uses keys it holds and data it has seen."""
 import os
 
-from qop_util import (LEAF_TS, LEAF_W, OUT_SPK, WKey, branch, keypath_msg, leaf_hash, new_tx, per_input, program_spk, tagged, th)
+from qop_util import (sib, LEAF_TS, LEAF_W, OUT_SPK, WTree, branch, keypath_msg, leaf_hash, new_tx, per_input, program_spk, tagged, th)
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.crypto.secp256k1 import G
 from test_framework.key import sign_schnorr
@@ -36,9 +36,9 @@ class TsETest(BitcoinTestFramework):
         x = th(b"tsE", b"key"); X = (x * G).to_bytes_xonly()
         script = CScript([X, OP_CHECKSIG])
         hE = leaf_hash(LEAF_TS, bytes(script))
-        W = WKey(b"tsE W seed", hE); hW = leaf_hash(LEAF_W, W.key)
-        spk = program_spk(branch(hE, hW))
-        e_ctrl, w_ctrl = bytes([LEAF_TS | 1]) + hW, bytes([LEAF_W | 1]) + hE
+        W = WTree(b"tsE W seed", hE, 1, cert=True); hW = leaf_hash(LEAF_W, W.content)      # tree form, h = 1: position 0 and the certificate key
+        spk = program_spk(branch(hE, sib(hW[:16])))
+        e_ctrl, w_ctrl = bytes([LEAF_TS | 1]) + sib(hW[:16]), bytes([LEAF_W | 1]) + hE
         coins = [self.fund(spk) for _ in range(4)]
         self.generatetodescriptor(n, COINBASE_MATURITY, "raw(51)")
 
@@ -58,19 +58,19 @@ class TsETest(BitcoinTestFramework):
 
         # (2) W spend; (3) attacker from the mempool without P
         tw = new_tx([coins[1]], 30_000); m = keypath_msg(tw, [coins[1][1]], 0)
-        tw.wit.vtxinwit[0].scriptWitness.stack = [W.sign(m), w_ctrl]
+        tw.wit.vtxinwit[0].scriptWitness.stack = [W.keys[0].sign(m), W.path(0), w_ctrl]
         vw = per_input(tw.wit.vtxinwit[0].scriptWitness.stack)
         wid = n.sendrawtransaction(tw.serialize().hex())
         xa = th(b"attacker", b"own"); Xa = (xa * G).to_bytes_xonly(); sa = CScript([Xa, OP_CHECKSIG])
-        att = e_spend(coins[1], xa, sa, bytes([LEAF_TS | 1]) + hW, ATTACKER_SPK, 80_000)   # hW is public once W's key is recovered
+        att = e_spend(coins[1], xa, sa, bytes([LEAF_TS | 1]) + sib(hW[:16]), ATTACKER_SPK, 80_000)   # hW is public once W's key is recovered
         try:
             n.sendrawtransaction(att.serialize().hex(), 0); att_ok, why = True, ""
         except Exception as e:
             att_ok, why = False, str(e)[:110]
         self.generatetodescriptor(n, 1, "raw(51)")
         mined = n.getrawtransaction(wid, True).get("confirmations", 0) >= 1
-        self.check(vw == 117.0 and mined and not att_ok,
-                   f"(2)+(3) W spend {vw:.2f} vB (prediction 117.00) mined; attacker with hE' and hW but not P rejected ({why})")
+        self.check(vw == 122.25 and mined and not att_ok,
+                   f"(2)+(3) W spend {vw:.2f} vB (prediction 122.25) mined; attacker with hE' and hW but not P rejected ({why})")
 
         # (4) leaked P and x, sibling guessed
         g = e_spend(coins[2], x, script, bytes([LEAF_TS | 1]) + os.urandom(32), ATTACKER_SPK)

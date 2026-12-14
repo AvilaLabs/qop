@@ -10,15 +10,16 @@ fn spent_from_json(j: &J) -> Result<Vec<SpentOutput>, String> {
         .map(|o| {
             let amount = o.get("amount").and_then(|a| a.as_u64()).ok_or("bad amount")?;
             let spk = o.get("script_pubkey").and_then(|a| a.as_str()).ok_or("bad script_pubkey")?;
-            Ok(SpentOutput { amount, script_pubkey: hex_decode(spk)? })
+            let height = o.get("height").and_then(|a| a.as_u64()).map(|h| h as u32);
+            Ok(SpentOutput { amount, script_pubkey: hex_decode(spk)?, height })
         })
         .collect()
 }
 
-fn run_case(tx_hex: &str, spent: &J, scripts: bool) -> Result<Verdict, String> {
+fn run_case(tx_hex: &str, spent: &J, scripts: bool, b0: u32, block_height: Option<u32>) -> Result<Verdict, String> {
     let tx = Tx::parse(&hex_decode(tx_hex)?)?;
     let spent = spent_from_json(spent)?;
-    Ok(verify_tx_with(&tx, &spent, scripts))
+    Ok(verify_tx_with(&tx, &spent, scripts, b0, block_height))
 }
 
 fn class(s: &str) -> &str {
@@ -43,8 +44,8 @@ fn main() {
     let scripts = !args.iter().any(|a| a == "--part1");
     args.retain(|a| a != "--part1");
     if !args.is_empty() && args[0] == "--case" {
-        if args.len() != 3 {
-            eprintln!("usage: qop-verify [--part1] --case <hex tx> <spent_outputs json or file>");
+        if args.len() != 3 && args.len() != 4 {
+            eprintln!("usage: qop-verify [--part1] --case <hex tx> <spent_outputs json or file> [block height]");
             std::process::exit(2);
         }
         let so = if args[2].trim_start().starts_with(['[', '{']) {
@@ -55,7 +56,7 @@ fn main() {
                 std::process::exit(2)
             })
         };
-        let out = json::parse(&so).and_then(|j| run_case(&args[1], &j, scripts));
+        let out = json::parse(&so).and_then(|j| run_case(&args[1], &j, scripts, 0, args.get(3).and_then(|h| h.parse().ok())));
         match out {
             Ok(v) => println!("{}", verdict_json(&v)),
             Err(e) => println!("{{\"valid\":false,\"error\":{}}}", escape(&e)),
@@ -70,7 +71,10 @@ fn main() {
         eprintln!("cannot read {}: {}", args[0], e);
         std::process::exit(2)
     });
-    let vectors = json::parse(&text).expect("vectors json");
+    let doc = json::parse(&text).expect("vectors json");
+    // {"B0": activation height, "vectors": [...]}; a bare array is read with B0 = 0
+    let b0 = doc.get("B0").and_then(|b| b.as_u64()).unwrap_or(0) as u32;
+    let vectors = doc.get("vectors").unwrap_or(&doc);
     let (mut pass, mut exact, mut total) = (0, 0, 0);
     for v in vectors.as_arr().expect("array") {
         total += 1;
@@ -83,7 +87,8 @@ fn main() {
                 continue;
             }
         };
-        let got = match run_case(tx_hex, v.get("spent_outputs").unwrap_or(&J::Null), scripts) {
+        let bh = v.get("block_height").and_then(|h| h.as_u64()).map(|h| h as u32);
+        let got = match run_case(tx_hex, v.get("spent_outputs").unwrap_or(&J::Null), scripts, b0, bh) {
             Ok(g) => g,
             Err(e) => {
                 println!("FAIL {name}: error {e}");

@@ -19,7 +19,7 @@ P2QOP's E and W leaves cover coins with one owner. Multisig, timelocked and Ligh
 
 ## Specification
 
-This is a second soft fork on top of the core QOP proposal (`bip/qop.md`), and needs it active. It gives version 3 tapscript a hash-based signature check, so scripts (multisig, timelocks, Lightning) can have a post-quantum path. The core proposal works without it: its E and W leaves cover single-owner coins, and its tapscript leaf runs today's tapscript with 0xbb as OP_SUCCESS187. Notation and every hash are as in `bip/qop.md`.
+This extends the core QOP proposal (`bip/qop.md`) and needs it active. We propose activating the two together; they are separate documents so that each can be reviewed alone, and so that the core could activate first if reviewers prefer. It gives version 3 tapscript a hash-based signature check, so scripts (multisig, timelocks, Lightning) can have a post-quantum path. The core proposal works without it: its E and W leaves cover single-owner coins, and its tapscript leaf runs today's tapscript with 0xbb as OP_SUCCESS187. Notation and every hash are as in `bip/qop.md`.
 
 ### 1. OP_CHECKSIGQOP (0xbb), in version 3 tapscript only
 - **Where it applies.** Only in 0xc0 leaves of version 3 programs. Everywhere else 0xbb remains OP_SUCCESS187, so version 1 is unchanged.
@@ -63,6 +63,8 @@ Whole blocks built to be as expensive per weight unit as each case allows, valid
 ### 4. Wallet rules
 - **Opcode keys.** The first 16 bytes of an OP_CHECKSIGQOP key, `pt`, are unique to the key and never reused, since they seed every chain of the key. The wallet specification derives them from the key's own secret.
 - Keys that sign channel states and other transactions that may never be broadcast follow `bip/qop.md` section 8, "Off-chain signing". OP_CHECKSIGQOP doesn't take 0x04, so every input a key signs takes its own position: a penalty sweep of a revoked to_local output and its HTLC outputs, all locked to one key, uses a position per input.
+- **Channels.** A revocation path checks the revocation secret and a one-time signature of the honest peer, since the cheater knows the secret too. Commitments are TRUC transactions with a P2A output, and second-stage HTLC transactions are signed 0x83 (SINGLE|ANYONECANPAY), so fees can be raised without signing again. A peer that may be offline pre-signs its justice sweeps when each state is revoked, or its watchtower holds a key of its own in the revocation path. A tree of height h costs 4,080·2^h chain steps to generate, so channels use moderate trees (h = 16 is 65,536 positions) and splice to fresh keys as positions run low. A signature with its path is about 270 + 16h bytes on the wire, which caps the HTLCs one 65,535-byte commitment update can carry, about 120 at h = 16.
+- **Script keys sign at positions.** A fee bump or a rebuilt transaction is a new message, so a script key that may sign more than once is a tree key, one position per signature.
 
 ### 5. Sizes (single input, measured on regtest with the reference node)
 
@@ -74,7 +76,7 @@ Whole blocks built to be as expensive per weight unit as each case allows, valid
 | Channel: commitment / revocation sweep / delayed spend | 244.25 / 160.00 / 143.75 |
 
 ### 6. Clarifications
-1. Under OP_CHECKSIGQOP, a hash type other than 0x00 and 0x04 follows BIP 341's rules, so an undefined type fails.
+1. Under OP_CHECKSIGQOP, hash types 0x00 and 0x04 fail as section 1 says, and every other hash type follows BIP 341's rules, so an undefined one fails too.
 - In the tree case, `ps` uses `pubkey[0:16] || be32(j)`, and `pt` in the leaf and node hashes is `pubkey[0:16]`. Nodes are 16 bytes, as in bip/qop.md section 3.2. The full 32-byte content is compared with `C`.
 - The budget starts, as in BIP 342, at 50 plus the serialized size of the whole witness: its item count, every item with its length prefix, the annex and the control block.
 - Stack items and pushes over 520 bytes fail, as today.

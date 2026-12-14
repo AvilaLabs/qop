@@ -36,10 +36,10 @@ def run_vector(v):
     if v["fn"] == "w":
         return host.check_w_response(bytes.fromhex(a["q"]), a["h"], a["req_j"], a["req_hash_type"], tx, spent,
                                      a["input_index"], bytes.fromhex(a["control"]), bytes.fromhex(a["sig"]),
-                                     hb(a["path"]))
+                                     hb(a["path"]), a.get("expected_depth", 1))
     if v["fn"] == "e":
         return host.check_e_response(bytes.fromhex(a["q"]), a["req_hash_type"], tx, spent, a["input_index"],
-                                     bytes.fromhex(a["control"]), bytes.fromhex(a["sig"]))
+                                     bytes.fromhex(a["control"]), bytes.fromhex(a["sig"]), a.get("expected_depth", 1))
     request = [None if r is None else dict(r, q=bytes.fromhex(r["q"])) for r in a["request"]]
     response = [{k: bytes.fromhex(x) for k, x in f.items()} for f in a["response"]]
     return host.check_psbt_response(request, response, tx, spent)
@@ -87,22 +87,33 @@ def main():
 
     # build_witness order
     check("witness E", host.build_witness("E", 0, b"c", b"s") == [b"s", b"c"])
-    check("witness W single", host.build_witness("W", 0, b"c", b"s") == [b"s", b"c"])
     check("witness W tree", host.build_witness("W", 2, b"c", b"s", b"p") == [b"s", b"p", b"c"])
-    check("witness follower", host.build_witness("W", 0, follower=True) == [b"\x04"])
+    check("witness follower", host.build_witness("W", 1, follower=True) == [b"\x04"])
 
     # the host strips annexes: a host tx carrying an annex witness gives the same m as one without
-    b = V["bases"]["w-single-0x00"]
+    b = V["bases"]["w-h1-j0-0x00"]
     signed = parse_tx(bytes.fromhex(b["tx"]))
     spent = spent_of(b["spent_outputs"])
-    sig, c = signed.witnesses[0]
+    sig, path, c = signed.witnesses[0]
     q = spent[0][1][2:]
-    ok, why = host.check_w_response(q, 0, 0, 0x00, signed, spent, 0, c, sig, None)
+    ok, why = host.check_w_response(q, 1, 0, 0x00, signed, spent, 0, c, sig, path)
     check("host ignores witness data of the tx it is handed (signed tx accepted)", ok, why)
     annexed = parse_tx(bytes.fromhex(b["tx"]))
-    annexed.witnesses[0] = [sig, c, b"\x50annex"]
-    ok, why = host.check_w_response(q, 0, 0, 0x00, annexed, spent, 0, c, sig, None)
+    annexed.witnesses[0] = [sig, path, c, b"\x50annex"]
+    ok, why = host.check_w_response(q, 1, 0, 0x00, annexed, spent, 0, c, sig, path)
     check("host drops an annex on its own copy", ok, why)
+
+    # device rule for hash type 0x04: every input spending OP_3 q
+    qq = bytes.fromhex(V["bases"]["tw-w-three-inputs"]["spent_outputs"][0]["script_pubkey"])[2:]
+    foreign = b"\x00\x14" + b"\x09" * 20
+    ins = [b"\x53\x20" + qq, foreign, b"\x53\x20" + b"\x01" * 32, b"\x53\x20" + qq, b"\x51\x20" + qq]
+    check("own inputs: bare spks", host.own_inputs_for_txwide(ins, qq) == [0, 3])
+    check("own inputs: dicts", host.own_inputs_for_txwide([{"spk": x} for x in ins], qq) == [0, 3])
+    check("own inputs: none", host.own_inputs_for_txwide(ins, b"\x02" * 32) == [])
+    check("own inputs: v1 program of the same bytes is not ours", host.own_inputs_for_txwide(ins[4:], qq) == [])
+    bt = V["bases"]["tw-w-three-inputs"]
+    check("own inputs: three-input base", host.own_inputs_for_txwide(
+        [spk for _, spk in spent_of(bt["spent_outputs"])], qq) == [0, 1, 2])
 
     # host-side check agrees with consensus on the honest base
     check("consensus agrees", check_input(signed, spent, 0, scripts=False)[0] == "ok")

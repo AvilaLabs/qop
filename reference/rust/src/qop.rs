@@ -104,3 +104,66 @@ pub fn tree_content(pt: &[u8], j: u32, h: usize, path: &[u8], k: &[u8; 32]) -> [
     }
     qtag("tree", &[pt, &[h as u8], &r])
 }
+
+/// Height of the binder and of each calendar of the dated form (spec 3.2.1).
+pub const DATED_H: usize = 14;
+
+/// Up(tw, x, r, nodes): the tree walk of spec 3.2.1 with tweak `tw` in place of pt; `nodes` are 16-byte nodes.
+fn up_walk(tw: &[u8], x: u32, mut r: [u8; 16], nodes: &[u8]) -> [u8; 16] {
+    for l in 1..=nodes.len() / 16 {
+        let nl = &nodes[16 * (l - 1)..16 * l];
+        let (left, right): (&[u8], &[u8]) = if (x >> (l - 1)) & 1 == 0 { (&r, nl) } else { (nl, &r) };
+        let nr = qtag("node", &[tw, &[l as u8], &(x >> l).to_be_bytes(), left, right]);
+        r.copy_from_slice(&nr[..16]);
+    }
+    r
+}
+
+/// dseed(pt, j, kind, idx...) = H_QOP/dseed(pt || be32(j) || byte(kind) || be32(idx)...)[0:16].
+fn dseed(pt: &[u8], j: u32, kind: u8, idx: &[u32]) -> [u8; 16] {
+    let mut v = pt.to_vec();
+    v.extend_from_slice(&j.to_be_bytes());
+    v.push(kind);
+    for x in idx {
+        v.extend_from_slice(&x.to_be_bytes());
+    }
+    qtag("dseed", &[&v])[..16].try_into().unwrap()
+}
+
+/// dpath / epath: be32(x) || 14 nodes of 16 bytes (228 bytes), x < 2^14.
+fn parse_dpath(p: &[u8]) -> Result<u32, String> {
+    if p.len() != 4 + 16 * DATED_H {
+        return Err("dated path length".into());
+    }
+    let x = u32::from_be_bytes(p[..4].try_into().unwrap());
+    if x >= 1 << DATED_H {
+        return Err("dated path index >= 2^14".into());
+    }
+    Ok(x)
+}
+
+/// The dated form of a W key (spec 3.2.1). `stack` = [sig body, dpath, esig, epath, csig, path] (the first without
+/// its hash type byte). Returns the tree content and the day t = e * 2^14 + i.
+#[allow(clippy::too_many_arguments)]
+pub fn dated_content(
+    c1: &[u8], pt: &[u8], sig: &[u8], dpath: &[u8], esig: &[u8], epath: &[u8], csig: &[u8], path: &[u8], m: &[u8; 32],
+) -> Result<([u8; 32], u32), String> {
+    let (j, h) = parse_path(path)?;
+    let i = parse_dpath(dpath)?;
+    let e = parse_dpath(epath)?;
+    if esig.len() != 266 || csig.len() != 266 {
+        return Err("dated era or certificate signature length".into());
+    }
+    let (pk, pd) = (dseed(pt, j, 4, &[e, i]), dseed(pt, j, 2, &[e]));
+    let (pe, pb) = (dseed(pt, j, 3, &[e]), dseed(pt, j, 1, &[]));
+    let pc: [u8; 16] = qtag("seed", &[c1, &j.to_be_bytes()])[..16].try_into().unwrap();
+    let kd = w_recover(&pk, sig, m)?;
+    let rd = up_walk(&pd, i, qtag("leaf", &[&pd, &i.to_be_bytes(), &kd])[..16].try_into().unwrap(), &dpath[4..]);
+    let era_msg = qtag("era", &[&pd, &rd]);
+    let ke = w_recover(&pe, esig, &era_msg)?;
+    let rb = up_walk(&pb, e, qtag("leaf", &[&pb, &e.to_be_bytes(), &ke])[..16].try_into().unwrap(), &epath[4..]);
+    let cert_msg = qtag("cert", &[&pb, &rb]);
+    let kc = w_recover(&pc, csig, &cert_msg)?;
+    let r = up_walk(pt, j, qtag("certleaf", &[pt, &j.to_be_bytes(), &kc])[..16].try_into().unwrap(), &path[4..]);
+    Ok((qtag("tree", &[pt, &[h as u8], &r]), (e << DATED_H) | i))
+}

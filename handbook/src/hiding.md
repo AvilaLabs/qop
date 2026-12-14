@@ -16,7 +16,7 @@ Then Taproot put the key back in the open. A Taproot output is a 32-byte public 
 | P2WPKH, "bc1q" addresses | no | yes, for anything left or sent later |
 | Taproot, "bc1p" addresses | yes | yes |
 | P2MR | no | the used leaf only |
-| QOP, "bc1r" addresses | no | through E, P and W's hash; through W, only E's hash |
+| QOP, "bc1r" addresses | no | through E, P, the gate and part of W's hash; through W, only E's hash |
 
 Every type shows its key while a spend sits in the mempool, except a QOP spend through W.
 
@@ -24,6 +24,6 @@ Keys also leak off the chain. Almost every wallet derives its addresses from one
 
 BIP 360's Pay to Merkle Root (P2MR) is the cleanest fix for the on-chain part. It is Taproot with the key path taken out. The output is the root of a tree of scripts, a spend reveals one leaf and its path to the root, and until then no key is on the chain at all. The leaves can hold anything, so most post-quantum designs start from P2MR's tree, and QOP does too. QOP puts it on its own witness version, for reasons in [Getting it into Bitcoin](deployment.md), but the tree and the control block are P2MR's.
 
-P2MR can't fix the off-chain part. If your Schnorr leaf's key comes from an xpub your watch-only wallet holds, anyone who copies the watch-only wallet has it. So in QOP the Schnorr key P is a hardened BIP 32 child, which means knowing one key tells you nothing about any other, and P never leaves the signing device. There is no xpub. A watch-only wallet gets the list of address roots instead, 32 bytes per address, which is enough to watch payments and balances. A thief who copies it gets a list of hashes with no key behind any of them.
+The address type can't fix the off-chain part; the wallet has to. If your Schnorr leaf's key comes from an xpub your watch-only wallet holds, anyone who copies the watch-only wallet has it. Anthony Towns made the point for P2MR in June 2026: elliptic curve keys there should be hardened, so no xpub derives them. QOP makes that a rule. The Schnorr key P is a hardened BIP 32 child, which means knowing one key tells you nothing about any other, and P never leaves the signing device. There is no xpub. A watch-only wallet gets the list of address roots instead, 32 bytes per address, which is enough to watch payments and balances. A thief who copies it gets a list of hashes with no key behind any of them.
 
 That is the one real usability cost in QOP, and we took it on purpose. Watch-only setups and coordinators that derive addresses from an xpub switch to a list of roots exported by the signing device.

@@ -5,7 +5,7 @@ with a cold signature cache. Honest signers only; every block here is valid."""
 import os
 import time
 
-from qop_util import (LEAF_E, LEAF_TS, LEAF_W, OP_CHECKSIGQOP, OUT_SPK, TXWIDE, Address, ScriptKey, SparseScriptKey, SparseWTree,
+from qop_util import (e_leaf_hash, sib as sib_node, LEAF_E, LEAF_TS, LEAF_W, OP_CHECKSIGQOP, OUT_SPK, TXWIDE, Address, ScriptKey, SparseScriptKey, SparseWTree,
                       branch, e_pub, e_sign, keypath_msg, leaf_hash, new_tx, program_spk, tagged, th, txwide_msg)
 from test_framework.blocktools import add_witness_commitment, create_block, create_coinbase
 from test_framework.crypto.secp256k1 import G
@@ -137,39 +137,50 @@ class WorstCost(BitcoinTestFramework):
             self.script_case("opcode_tree24_at_budget", [OP_2DUP, KT.pub, CHK, OP_VERIFY], [KT.pub, CHK], int(os.environ.get("QOP_WORST_TREE_CHARGE", 315 + 388 // 4)),
                              [bytes(266), bytes(388)], mk3, op_sh(KT), target)
 
-        def inputs_case(name, spk, per_input_wu, witness_fn, value=20_000):
-            n = target // per_input_wu
-            coins = self.fund([spk] * n, value)
+        def inputs_case(name, spk, per_input_wu, witness_fn, value=20_000, spk_of=None, count=None):
+            # spk_of(i) gives input i its own address (a W key signs one message once, so W cases use one key per input)
+            n = count() if count else target // per_input_wu
+            coins = self.fund([spk_of(i) if spk_of else spk for i in range(n)], value)
             txs = []
             for i in range(0, n, PER_TX):
                 cs = coins[i:i + PER_TX]
                 tx = new_tx(cs, 300 * len(cs))
                 sp = [c[1] for c in cs]
                 for k in range(len(cs)):
-                    tx.wit.vtxinwit[k].scriptWitness.stack = witness_fn(keypath_msg(tx, sp, k, 0))
+                    tx.wit.vtxinwit[k].scriptWitness.stack = (witness_fn(keypath_msg(tx, sp, k, 0), i + k) if spk_of
+                                                              else witness_fn(keypath_msg(tx, sp, k, 0)))
                 txs.append(tx)
             r, dt, w = self.submit_timed(txs)
             self.record(name, n, r, dt, w)
 
         if "w" in CASES:                                        # 4. W key-path spends
-            A = Address(b"worst w")
-            inputs_case("w_keypath", A.spk, 470, lambda m: A.w_witness(m))
+            WA = {}
+            def wa(i):
+                if i not in WA:
+                    WA[i] = Address(b"worst w %d" % i)
+                return WA[i]
+            inputs_case("w_keypath", None, 470, lambda m, i: wa(i).w_witness(m), spk_of=lambda i: wa(i).spk)
         if "wtree" in CASES:                                    # 5. W tree h = 24 key-path spends
-            xw = th(b"worst", b"wtree e"); hE = leaf_hash(LEAF_E, e_pub(xw))
-            WT = SparseWTree(b"worst wtree", hE, 24, 0x123456)
-            root = branch(hE, leaf_hash(LEAF_W, WT.content)); wctrl = bytes([LEAF_W | 1]) + hE
-            inputs_case("w_tree24_keypath", program_spk(root), 860, lambda m: [WT.sign(m), WT.path(), wctrl])
+            xw = th(b"worst", b"wtree e"); hE = e_leaf_hash(e_pub(xw), b"\x77" * 16)
+            WTS = {}
+            def wt(i):
+                if i not in WTS:
+                    t = SparseWTree(b"worst wtree %d" % i, hE, 24, 0x123456)
+                    WTS[i] = (t, program_spk(branch(hE, sib_node(leaf_hash(LEAF_W, t.content)[:16]))))
+                return WTS[i]
+            wctrl = bytes([LEAF_W | 1]) + hE
+            inputs_case("w_tree24_keypath", None, 860, lambda m, i: [wt(i)[0].sign(m), wt(i)[0].path(), wctrl], spk_of=lambda i: wt(i)[1])
         if "e" in CASES:                                        # 6. E key-path spends
             B = Address(b"worst e")
             inputs_case("e_keypath", B.spk, 265, lambda m: B.e_witness(m))
-        if "edeep" in CASES:                                    # 7. E at depth 128
-            xd = th(b"worst", b"deep"); hEd = leaf_hash(LEAF_E, e_pub(xd))
-            sibs = [tagged(b"worst deep sib", i.to_bytes(2, "big")) for i in range(128)]
+        if "edeep" in CASES:                                    # 7. E at the deepest tree form, 127 nodes
+            xd = th(b"worst", b"deep"); kd = b"\x78" * 16; hEd = e_leaf_hash(e_pub(xd), kd)
+            sibs = [tagged(b"worst deep sib", i.to_bytes(2, "big")) for i in range(127)]
             k = hEd
             for sb in sibs:
                 k = branch(k, sb)
-            dctrl = bytes([LEAF_E | 1]) + b"".join(sibs)
-            inputs_case("e_depth128", program_spk(k), 4330, lambda m: [e_sign(xd, m, dctrl), dctrl])
+            dctrl = bytes([LEAF_E | 1]) + kd + b"".join(sibs)
+            inputs_case("e_depth127", program_spk(k), 4300, lambda m: [e_sign(xd, m, dctrl), dctrl])
         if "txwide" in CASES:                                   # 8. one 0x04 lead per transaction, followers with annexes
             C = Address(b"worst txwide")
             n = target // 175
