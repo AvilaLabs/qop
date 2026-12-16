@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Spend each address in wallet_vectors.json through E and through W (tree addresses at positions 0 and 2 on separate coins, the
-single form once), the qoptr 2-of-2 example through its
+"""Spend each address in wallet_vectors.json through E and through W (at positions 0 and 2 on separate coins), the qoptr 2-of-2 example through its
 tapscript leaf, and an h=2 script key (position 1) through a single-key tapscript leaf, with keys derived per
 bip/qop-wallet.md, and check every spend with the consensus reference (qop_ref). Each key and position signs once."""
 import hashlib, json, os

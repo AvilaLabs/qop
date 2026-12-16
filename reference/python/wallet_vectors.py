@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Derivation test vectors for bip/qop-wallet.md (draft 3). Seed -> BIP 32 hardened keys -> E key P, W key K (single form)
-or tree content, program q and address. The BIP 43 purpose is a placeholder (QP = 9000') until one is assigned, so
+"""Derivation test vectors for bip/qop-wallet.md. Seed -> BIP 32 hardened keys -> E key P, W tree content, program q and address. The BIP 43 purpose is a placeholder (QP = 9000') until one is assigned, so
 these vectors change when it is. Uses only hashlib/hmac plus this folder's reference signer helpers."""
 import hashlib
 import hmac
@@ -326,8 +325,8 @@ if __name__ == "__main__":
     seed = bytes.fromhex("000102030405060708090a0b0c0d0e0f")       # BIP 32 test vector 1 seed
     seed2 = bytes.fromhex("fffcf9f6f3f0edeae7e4e1dedbd8d5d2cfccc9c6c3c0bdbab7b4b1aeaba8a5a2"
                           "9f9c999693908d8a8784817e7b7875726f6c696663605d5a5754514e4b484542")   # test vector 2 seed
-    # one height per branch (qop-wallet.md section 1): 0' receive and 1' change are h = 2 (the default qop(KEY)); the single
-    # form qop(KEY,0) has its own branch, 3' here (h = 0), so no branch holds two heights
+    # one height per address branch (qop-wallet.md section 1): 0' receive and 1' change are h = 2 (the default qop(KEY)),
+    # and branch 3' holds h = 3
     out = {"addresses": [vector(seed, 0, h=2), vector(seed, 1, h=2), vector(seed, 0, h=2, change=1),
                          vector(seed, 1, h=2, change=1), vector(seed, 0, h=2, coin=1), vector(seed, 0, h=3, change=3)],
            "epoch": [epoch_vector(seed, 12345, 0), epoch_vector(seed, 12345, 5)],

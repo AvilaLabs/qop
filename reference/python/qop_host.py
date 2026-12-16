@@ -281,6 +281,29 @@ def check_psbt_response(request, response, tx, spent_outputs):
     return True, None
 
 
+def e_exposed(request, response, spent_outputs):
+    """The addresses a PSBT round leaves E-exposed (bip/qop-wallet.md section 4 rule 8), whatever check_psbt_response
+    returns. The host records each q it asks to sign through E as pending before it sends the request. response is None
+    when no answer came (a crash or a timeout); that leaves every pending q exposed. A clean refusal, a response with no
+    field on any input, clears them. Any other response exposes every pending q, and also the address of each input whose
+    response carries a control block with E's leaf version (first byte 0xe3), since that holds the gate. An input's
+    address is the q of its request, or for an input not requested, the program of a version 3 spent output.
+    Returns the q values, sorted."""
+    if response is not None and not any(response):
+        return []
+    out = set()
+    for i, rq in enumerate(request):
+        got = response[i] if response is not None and i < len(response) and isinstance(response[i], dict) else {}
+        spk = spent_outputs[i][1] if i < len(spent_outputs) else b""
+        q = rq["q"] if rq is not None else (spk[2:] if is_v(spk, 0x53) else None)
+        if q is None:
+            continue
+        c = got.get("CONTROL")
+        if (rq is not None and rq["leaf"] == "E") or (isinstance(c, bytes) and c[:1] == b"\xe3"):
+            out.add(q)
+    return sorted(out)
+
+
 def finalize(request, response, tx, spent_outputs, _checked=False):
     """Build every witness on the host's tx and run the whole-transaction consensus check (sections 2 to 5).
     Returns (tx, None) or (None, reason). Runs check_psbt_response first unless it is the caller."""

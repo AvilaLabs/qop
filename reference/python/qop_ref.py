@@ -380,7 +380,7 @@ def be32(x):
 def parse_path(path, nl=16):
     """Spec 3.2 tree form: path = be32(j) || N_1 || ... || N_h, 1 <= h <= 24, j < 2^h.
 
-    Nodes are nl bytes (16 in 3.2, 32 in qop-scripts.md section 1). Returns (j, [N_1..N_h])."""
+    Nodes are nl bytes (16, in 3.2 and in qop-scripts.md section 1). Returns (j, [N_1..N_h])."""
     if len(path) < 4 + nl or (len(path) - 4) % nl != 0:
         raise Fail("bad path length")
     h = (len(path) - 4) // nl
@@ -393,7 +393,7 @@ def parse_path(path, nl=16):
 
 
 def tree_content(pt, j, K, nodes, cut=16):
-    """Spec 3.2 tree form content. cut=16 truncates leaf and nodes (3.2); cut=32 does not (qop-scripts.md section 1)."""
+    """Spec 3.2 tree form content. cut=16 truncates leaf and nodes, as 3.2 and qop-scripts.md section 1 do."""
     r = tagged_hash("QOP/leaf", pt + be32(j) + K)[:cut]
     for l in range(1, len(nodes) + 1):
         n = nodes[l - 1]

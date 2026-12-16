@@ -38,10 +38,10 @@ That leaves the untagged chain function, F(i, u, x) = SHA256(ps || be16(i) || be
 *The reduction.* B gets a challenge point P and runs the adversary A with an address it builds itself. It derives W from its own random secrets, computes E's leaf from P, and publishes q. B knows every secret except d.
 
 - *Hash queries.* B answers fresh queries with uniform values and repeats earlier answers.
-- *Signing queries* on (c, m). B samples s and e uniformly from [1, n) and sets R = sG − eP, resampling if R is infinity or has odd y (about half the time). If R_x || ser(c̃) || m has already been queried, B aborts. Otherwise it programs H(R_x || ser(c) || m) = e and returns (R_x, s). R is uniform over even-y points, so each signing query aborts with probability at most (Q_H + Q_S)/(n/2).
+- *Signing queries* on (c, m). B samples s and e uniformly from [1, n) and sets R = sG − eP, resampling if R is infinity or has odd y (about half the time). If R_x || ser(c̃) || m has already been queried, B aborts. Otherwise it programs H(R_x || ser(c̃) || m) = e and returns (R_x, s). R is uniform over even-y points, so each signing query aborts with probability at most (Q_H + Q_S)/(n/2).
 - *Forking.* Let A output a case-B forgery whose challenge was the i-th hash query. B reruns A with the same random tape and the same answers to the first i − 1 queries, and fresh answers from query i on. By the forking lemma (Bellare and Neven's general form), B gets two case-B forgeries on the same query input with e₁ ≠ e₂ with probability at least ε_B(ε_B/Q_H − 1/n). The input fixes R_x, so R is the same, and s₁G − e₁P = s₂G − e₂P gives d = (s₁ − s₂)/(e₁ − e₂).
 
-So ε_B ≤ √(Q_H · Adv_DL) + Q_H/n + Q_S(Q_H + Q_S)/2²⁵⁵ + 1/n, the last term for a forgery whose challenge was never queried. B's own random choices in the simulation are part of the coins that the forking replays. This is the standard forking bound for Schnorr, with c in the place of the key.
+So ε_B ≤ √(Q_H · Adv_DL) + Q_H/n + Q_S(Q_H + Q_S)/2²⁵⁵ + 1/n, the last term for a forgery whose challenge was never queried. B's own random choices in the simulation are part of the coins that the forking replays. This is the standard forking bound for Schnorr, with c̃ in the place of the key.
 
 *Many addresses.* With N addresses, B uses random self-reduction: address k gets P_k = P + t_k G for random t_k known to B. Each P_k is uniform and independent, B knows every other secret of address k, so it builds q_k and answers signing queries under P_k as above. A case-B forgery names its address through c* inside the hashed input, so both forked runs target the same k, and d = dlog(P_k) − t_k. Case B's bound is unchanged, with Q_H and Q_S counted across all addresses. Case A becomes a second preimage against any of N roots: 2²⁵⁶/N classical, 2¹²⁸/√N with Grover. ∎
 
@@ -106,7 +106,7 @@ So a*_i ≥ a_i for every i. Both vectors sum to 2040, so a* = a. If some σ*_i 
 
 **Hypotheses.** For a W lead, q's W key (or tree position) has signed nothing else; with two signatures the bounds of section 3 no longer hold. For an E lead the guarantee is classical only. The guarantee is that of the weaker of q's E and W leaves.
 
-**Claim 4.** A follower input spending program q is valid only if the transaction carries, at a lower index, an input spending q whose E or W check succeeded with hash type 0x04 over M = H_QOP/txwide(…). M commits to every prevout, amount, scriptPubKey and sequence, every output, the version, the locktime and every annex.
+**Claim 4.** A follower input spending program q is valid only if the transaction carries, at a lower index, an input spending q whose E or W check succeeded with hash type 0x04 over M = H_QOP/txwide(…), or one that spent q through an unknown leaf version (an open fact). Such a leaf is spendable by anyone today (qop.md section 5), and no tree that qop-wallet.md builds holds one, so for those addresses only the first case arises. M commits to every prevout, amount, scriptPubKey and sequence, every output, the version, the locktime and every annex.
 
 *Proof.* Direct from qop.md section 5: the rule runs after every input has passed, a fact is recorded only on full success, and there is at most one fact per program. An adversary who wants to spend a coin at q through a follower needs a valid lead for q in the same transaction. By Claims 2 and 3, that is a signature from q's owner over M, and M fixes the whole transaction. So the follower is spent exactly as the owner signed.
 
@@ -136,7 +136,7 @@ M has no input index and no witness data, so the lead's witness could be copied 
 - its kind (E, W, dated W or the opcode);
 - the message m;
 - the bytes it commits against (the program, or the opcode key's last 32 bytes);
-- every witness item it reads: the signature with its hash-type byte, the control block or the key's first 16 bytes, and the path.
+- every witness item it reads: the signature with its hash-type byte, the control block or the key's first 16 bytes, the path, and for the dated form its other four items.
 
 The digest covers all of them, each length-prefixed, so equal digests mean equal inputs short of a SHA-256 collision. Equal inputs give equal outcomes. The hash type sits inside the signature bytes, and m is computed from the transaction before the lookup, so a digest stored for one transaction or input can only match a check that would compute the same m from the same bytes. Facts are still recorded after every success, cached or not, and the transaction rule is never cached.
 
@@ -189,7 +189,7 @@ Nothing here reads the wallet's spends. A source that hides spends or coins can 
 
 The rule that an epoch account signs no W key before its first sweep there has confirmed narrows this gap: when the source shows the wallet's confirmed activity, a later restore then skips the account, so the reuse needs activity hidden too. analysis/restore_model.py checks these rules exhaustively in a small model (six days, three positions, three incarnations, thirteen events, including two restored on the same day): with the date right to within a day and restores that run at once given different device indices, every case holds, and each rule's removal, or a stale tip with hidden activity, gives the counterexample it prints.
 
-O2 also assumes the device knows when its record has been rolled back. A software wallet restored from an old file or snapshot may not. qop.md section 8 has such a wallet check its own node before each W signature, with at most one unconfirmed W spend per address, which reveals every rollback except one that loses a signature released and no longer visible, never broadcast or since replaced or dropped.
+O2 also assumes the device knows when its record has been rolled back. A software wallet restored from an old file or snapshot may not. qop.md section 8 has such a wallet check its own node before each W signature, signing an address's next position only once its previous W spend has confirmed or is in the mempool, which reveals every rollback except one that loses a signature released and no longer visible, never broadcast or since replaced or dropped.
 
 **What it costs.** A restore moves every address once: through E at 66.00 vB, plus 41.75 for each further coin, while secp256k1 is trusted, and through the dated form at 375.25 vB after a break, at day t0 + 2 or later. A transaction that never confirms uses up its position, which costs liveness, not safety. A default address's three positions take a sweep and two late payments; after that its coins leave through E, or the dated form after a break.
 

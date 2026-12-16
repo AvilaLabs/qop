@@ -136,6 +136,23 @@ def add_psbt(name, base, b, ok, reason=None, mut=None, tx=None):
         mut(request, response)
     add(name, base["name"] if isinstance(base, dict) else base, "psbt", psbt_args(tx, b["spent"], request, response),
         ok, reason)
+    vectors[-1]["expected"]["e_exposed"] = exposed_by(request, response, b["spent"])
+
+
+def exposed_by(request, response, spent):
+    """bip/qop-wallet.md section 4 rule 8, written out here apart from qop_host.e_exposed. An E request marks its q
+    pending before it is sent, and any answer but a clean refusal (no field on any input) makes the mark final. A control
+    block starting 0xe3 exposes its input's address, whether or not the response passes."""
+    if not any(response):
+        return []   # a clean refusal clears the pending marks
+    out = []
+    for i, rq in enumerate(request):
+        spk = spent[i][1]
+        q = rq["q"] if rq is not None else (spk[2:] if len(spk) == 34 and spk[:2] == b"\x53\x20" else None)
+        ctl = response[i].get("CONTROL", b"") if i < len(response) else b""
+        if q is not None and ((rq is not None and rq["leaf"] == "E") or ctl[:1] == b"\xe3") and q.hex() not in out:
+            out.append(q.hex())
+    return sorted(out)
 
 
 def run():
@@ -293,6 +310,8 @@ def run():
     add_psbt("psbt CONTROL missing", B_s0, B_s0, False, "fields: missing", drop(0, "CONTROL"))
     add_psbt("psbt W_SIG missing", B_s0, B_s0, False, "fields: missing", drop(0, "W_SIG"))
     add_psbt("psbt E_SIG missing", B_e, B_e, False, "fields: missing", drop(0, "E_SIG"))
+    add_psbt("psbt E request refused cleanly (no fields)", B_e, B_e, False, "fields: missing",
+             lambda rq, rs: [r.clear() for r in rs])
     add_psbt("psbt FOLLOWER on a non-0x04 input", B_s0, B_s0, False, "fields: unexpected", put(0, "FOLLOWER", b""))
     add_psbt("psbt POSITION field echoed back", B_t, B_t, False, "fields: unexpected",
              put(0, "POSITION", B_t["response"][0]["TREE_PATH"][:4]))
@@ -457,8 +476,10 @@ def run():
              "era signature not minimal")
 
     out = {"description": "Host check vectors for qop_host.py. fn: w -> check_w_response, e -> check_e_response, "
-                          "psbt -> check_psbt_response. base names a case in bases whose signed tx passes qop_ref "
-                          "consensus. Each W key and position signs once.",
+                          "psbt -> check_psbt_response. For psbt, expected.e_exposed lists the q values qop_host.e_exposed "
+                          "must return, the addresses the round leaves E-exposed whether or not the response passes. "
+                          "base names a case in bases whose signed tx passes qop_ref consensus. Each W key and position signs "
+                          "once.",
            "bases": bases, "vectors": vectors}
     with open(os.path.join(VEC, "host_vectors.json"), "w") as f:
         json.dump(out, f, indent=1)

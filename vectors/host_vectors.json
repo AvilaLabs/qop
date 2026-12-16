@@ -1,5 +1,5 @@
 {
- "description": "Host check vectors for qop_host.py. fn: w -> check_w_response, e -> check_e_response, psbt -> check_psbt_response. base names a case in bases whose signed tx passes qop_ref consensus. Each W key and position signs once.",
+ "description": "Host check vectors for qop_host.py. fn: w -> check_w_response, e -> check_e_response, psbt -> check_psbt_response. For psbt, expected.e_exposed lists the q values qop_host.e_exposed must return, the addresses the round leaves E-exposed whether or not the response passes. base names a case in bases whose signed tx passes qop_ref consensus. Each W key and position signs once.",
  "bases": {
   "w-h1-j0-0x00": {
    "tx": "0200000000010116d25316caa6cf92fd207c90752ba5314ba0a9b5f8e47f8dfb5b48a08bd9cbea0000000000fdffffff02e8030000000000001600140000000000000000000000000000000000000000ef03000000000000160014010101010101010101010101010101010101010103fd0a01f91c5639fd39a4b8025d4d2913a4967f00f9e157379f3fae0f216e96db924318b29ead2539f2db43490d3b34ff44b3915da5a5214106c1a30a1725cf1166e72107b74f464bdbed96b8e419cf34b0ee2bcd7416d542abd64e6128a0e2f375089f30ecc4eb6b73e1484d967c4371f62d97d5bf193267a266f7209392d7c0aa7b639d50716c45a89149ca055ad976c3d7433b816e87074f1092c0f333e1ea185747492454fd5e5c955ac038b2736e3b058b4dbf26950c60af9d027b698ff37f9ff94f9351a851c33ed8f9d6348ad7a7559c613f2f864f133e69a6eb7b5efb0b00955a836678e0df83078d740108ae0627c0edb1480b0f95a89c83d67489efb064e14cbaa4b7b0cd207a1e2114000000003dc605823345daef39fc013bae04542721e52caeb6144a7e3480adf34749442c0d09ace4302ed069abf14a87c6fb650baf3020a10700",
@@ -1361,7 +1361,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -1395,7 +1396,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -1429,7 +1431,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -1463,7 +1466,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -1497,7 +1501,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -1531,7 +1536,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -1564,7 +1570,10 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": [
+     "d987c5fec23a8d6431f93271f02c8281e37afd85fe298f509624e59b291d8e62"
+    ]
    }
   },
   {
@@ -1597,7 +1606,10 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": [
+     "974d925b5a68ce5330dec579456c529b24a4dbf704337c8848254178eaa4fbbd"
+    ]
    }
   },
   {
@@ -1645,7 +1657,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -1728,7 +1741,10 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": [
+     "3715beb1071efdb89c0d424a08ae09eeb099a2040b6c2c67d80c2aaeded9799b"
+    ]
    }
   },
   {
@@ -1776,7 +1792,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -1826,7 +1843,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -1861,7 +1879,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -1896,7 +1915,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -1931,7 +1951,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -1965,7 +1986,10 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": [
+     "d987c5fec23a8d6431f93271f02c8281e37afd85fe298f509624e59b291d8e62"
+    ]
    }
   },
   {
@@ -1999,7 +2023,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "path"
+    "reason": "path",
+    "e_exposed": []
    }
   },
   {
@@ -2032,7 +2057,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: missing"
+    "reason": "fields: missing",
+    "e_exposed": []
    }
   },
   {
@@ -2065,7 +2091,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: missing"
+    "reason": "fields: missing",
+    "e_exposed": []
    }
   },
   {
@@ -2098,7 +2125,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: missing"
+    "reason": "fields: missing",
+    "e_exposed": []
    }
   },
   {
@@ -2130,7 +2158,41 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: missing"
+    "reason": "fields: missing",
+    "e_exposed": [
+     "d987c5fec23a8d6431f93271f02c8281e37afd85fe298f509624e59b291d8e62"
+    ]
+   }
+  },
+  {
+   "name": "psbt E request refused cleanly (no fields)",
+   "base": "e-0x00",
+   "fn": "psbt",
+   "args": {
+    "tx": "02000000016a289378a4d4220f8ef8cd26cbbdf60590246ff813d5e99556681cf68aa745dc0000000000fdffffff02e8030000000000001600140000000000000000000000000000000000000000ef03000000000000160014010101010101010101010101010101010101010120a10700",
+    "spent_outputs": [
+     {
+      "amount": 50000,
+      "script_pubkey": "5320d987c5fec23a8d6431f93271f02c8281e37afd85fe298f509624e59b291d8e62"
+     }
+    ],
+    "request": [
+     {
+      "q": "d987c5fec23a8d6431f93271f02c8281e37afd85fe298f509624e59b291d8e62",
+      "h": 1,
+      "leaf": "E",
+      "j": 0,
+      "hash_type": 0
+     }
+    ],
+    "response": [
+     {}
+    ]
+   },
+   "expected": {
+    "ok": false,
+    "reason": "fields: missing",
+    "e_exposed": []
    }
   },
   {
@@ -2165,7 +2227,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -2200,7 +2263,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -2235,7 +2299,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -2283,7 +2348,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "follower: value not empty"
+    "reason": "follower: value not empty",
+    "e_exposed": []
    }
   },
   {
@@ -2317,7 +2383,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "path"
+    "reason": "path",
+    "e_exposed": []
    }
   },
   {
@@ -2351,7 +2418,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "sig"
+    "reason": "sig",
+    "e_exposed": []
    }
   },
   {
@@ -2385,7 +2453,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "sig"
+    "reason": "sig",
+    "e_exposed": []
    }
   },
   {
@@ -2419,7 +2488,10 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields"
+    "reason": "fields",
+    "e_exposed": [
+     "0cff6c4961ab7434abb7508420986fe0fbde834f6518763165a02b467e9f7c07"
+    ]
    }
   },
   {
@@ -2452,7 +2524,10 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields"
+    "reason": "fields",
+    "e_exposed": [
+     "d987c5fec23a8d6431f93271f02c8281e37afd85fe298f509624e59b291d8e62"
+    ]
    }
   },
   {
@@ -2486,7 +2561,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "request: input does not spend q"
+    "reason": "request: input does not spend q",
+    "e_exposed": []
    }
   },
   {
@@ -2520,7 +2596,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": ""
+    "reason": "",
+    "e_exposed": []
    }
   },
   {
@@ -2554,7 +2631,10 @@
    },
    "expected": {
     "ok": false,
-    "reason": "control: leaf version"
+    "reason": "control: leaf version",
+    "e_exposed": [
+     "0cff6c4961ab7434abb7508420986fe0fbde834f6518763165a02b467e9f7c07"
+    ]
    }
   },
   {
@@ -2588,7 +2668,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "consensus"
+    "reason": "consensus",
+    "e_exposed": []
    }
   },
   {
@@ -2621,7 +2702,10 @@
    },
    "expected": {
     "ok": false,
-    "reason": "does not reach q"
+    "reason": "does not reach q",
+    "e_exposed": [
+     "d987c5fec23a8d6431f93271f02c8281e37afd85fe298f509624e59b291d8e62"
+    ]
    }
   },
   {
@@ -2706,7 +2790,10 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: input not requested"
+    "reason": "fields: input not requested",
+    "e_exposed": [
+     "3715beb1071efdb89c0d424a08ae09eeb099a2040b6c2c67d80c2aaeded9799b"
+    ]
    }
   },
   {
@@ -2757,7 +2844,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -2802,7 +2890,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "request: length mismatch"
+    "reason": "request: length mismatch",
+    "e_exposed": []
    }
   },
   {
@@ -2850,7 +2939,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields"
+    "reason": "fields",
+    "e_exposed": []
    }
   },
   {
@@ -2899,7 +2989,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -2948,7 +3039,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -2998,7 +3090,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -3044,7 +3137,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: missing"
+    "reason": "fields: missing",
+    "e_exposed": []
    }
   },
   {
@@ -3090,7 +3184,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -3173,7 +3268,10 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields"
+    "reason": "fields",
+    "e_exposed": [
+     "3715beb1071efdb89c0d424a08ae09eeb099a2040b6c2c67d80c2aaeded9799b"
+    ]
    }
   },
   {
@@ -3256,7 +3354,10 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields"
+    "reason": "fields",
+    "e_exposed": [
+     "3715beb1071efdb89c0d424a08ae09eeb099a2040b6c2c67d80c2aaeded9799b"
+    ]
    }
   },
   {
@@ -3305,7 +3406,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -3353,7 +3455,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "request"
+    "reason": "request",
+    "e_exposed": []
    }
   },
   {
@@ -3401,7 +3504,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "request"
+    "reason": "request",
+    "e_exposed": []
    }
   },
   {
@@ -3435,7 +3539,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "sig"
+    "reason": "sig",
+    "e_exposed": []
    }
   },
   {
@@ -3648,7 +3753,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -3682,7 +3788,10 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": [
+     "9d2de3114b6c05b628ae05133ace9291c3da998b9c160a62c08fe9a99838c1ce"
+    ]
    }
   },
   {
@@ -3716,7 +3825,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "control: depth 2, want 1"
+    "reason": "control: depth 2, want 1",
+    "e_exposed": []
    }
   },
   {
@@ -3749,7 +3859,10 @@
    },
    "expected": {
     "ok": false,
-    "reason": "control: depth 2, want 1"
+    "reason": "control: depth 2, want 1",
+    "e_exposed": [
+     "9d2de3114b6c05b628ae05133ace9291c3da998b9c160a62c08fe9a99838c1ce"
+    ]
    }
   },
   {
@@ -3784,7 +3897,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "control: depth 1, want 2"
+    "reason": "control: depth 1, want 2",
+    "e_exposed": []
    }
   },
   {
@@ -3846,7 +3960,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -3900,7 +4015,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "derivation field"
+    "reason": "derivation field",
+    "e_exposed": []
    }
   },
   {
@@ -3954,7 +4070,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "derivation field"
+    "reason": "derivation field",
+    "e_exposed": []
    }
   },
   {
@@ -4029,7 +4146,10 @@
    },
    "expected": {
     "ok": false,
-    "reason": "derivation field"
+    "reason": "derivation field",
+    "e_exposed": [
+     "3715beb1071efdb89c0d424a08ae09eeb099a2040b6c2c67d80c2aaeded9799b"
+    ]
    }
   },
   {
@@ -4065,7 +4185,8 @@
    },
    "expected": {
     "ok": true,
-    "reason": null
+    "reason": null,
+    "e_exposed": []
    }
   },
   {
@@ -4101,7 +4222,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "day"
+    "reason": "day",
+    "e_exposed": []
    }
   },
   {
@@ -4137,7 +4259,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "day"
+    "reason": "day",
+    "e_exposed": []
    }
   },
   {
@@ -4173,7 +4296,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "last position"
+    "reason": "last position",
+    "e_exposed": []
    }
   },
   {
@@ -4208,7 +4332,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: missing"
+    "reason": "fields: missing",
+    "e_exposed": []
    }
   },
   {
@@ -4243,7 +4368,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: missing"
+    "reason": "fields: missing",
+    "e_exposed": []
    }
   },
   {
@@ -4278,7 +4404,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "fields: unexpected"
+    "reason": "fields: unexpected",
+    "e_exposed": []
    }
   },
   {
@@ -4314,7 +4441,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "length"
+    "reason": "length",
+    "e_exposed": []
    }
   },
   {
@@ -4350,7 +4478,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "consensus"
+    "reason": "consensus",
+    "e_exposed": []
    }
   },
   {
@@ -4386,7 +4515,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "certificate signature not minimal"
+    "reason": "certificate signature not minimal",
+    "e_exposed": []
    }
   },
   {
@@ -4422,7 +4552,8 @@
    },
    "expected": {
     "ok": false,
-    "reason": "era signature not minimal"
+    "reason": "era signature not minimal",
+    "e_exposed": []
    }
   }
  ]

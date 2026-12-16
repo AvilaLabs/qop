@@ -45,6 +45,12 @@ def run_vector(v):
     return host.check_psbt_response(request, response, tx, spent)
 
 
+def vm_ok_w(vm):
+    ws = [v for v in vm.values() if v["fn"] == "psbt" and v["expected"]["ok"]
+          and all(r is None or r["leaf"] == "W" for r in v["args"]["request"])]
+    return len(ws) > 3 and all(v["expected"]["e_exposed"] == [] for v in ws)
+
+
 def main():
     # every base's honest signatures pass qop_ref consensus
     for name, b in V["bases"].items():
@@ -67,6 +73,12 @@ def main():
         good = ok == e["ok"] and (e["ok"] and why is None or (not e["ok"] and e["reason"] in why))
         check("vector " + v["name"], good, (ok, why, e))
         check("base known for " + v["name"], v["base"] in V["bases"])
+        if v["fn"] == "psbt":
+            a = v["args"]
+            request = [None if r is None else dict(r, q=bytes.fromhex(r["q"])) for r in a["request"]]
+            response = [{k: bytes.fromhex(x) for k, x in f.items()} for f in a["response"]]
+            got = [q.hex() for q in host.e_exposed(request, response, spent_of(a["spent_outputs"]))]
+            check("e_exposed " + v["name"], got == e["e_exposed"], (got, e["e_exposed"]))
         n_ok += ok
         n_bad += not ok
         if e["ok"]:
@@ -84,6 +96,22 @@ def main():
                     bt = parse_tx(bytes.fromhex(V["bases"][v["base"]]["tx"]))
                     check("finalize equals base witnesses " + v["name"], ft.witnesses == bt.witnesses)
     check("vector mix has both outcomes", n_ok > 10 and n_bad > 40, (n_ok, n_bad))
+    # an E control block that leaves the device exposes the address even when the response is rejected
+    vm = {v["name"]: v for v in V["vectors"]}
+    check("E_SIG missing: rejected, address still E-exposed",
+          not vm["psbt E_SIG missing"]["expected"]["ok"] and vm["psbt E_SIG missing"]["expected"]["e_exposed"]
+          == [r["q"] for r in vm["psbt E_SIG missing"]["args"]["request"] if r is not None])
+    check("E control block on a W request: rejected, address E-exposed",
+          not vm["psbt E control block (0xe2) when W requested"]["expected"]["ok"]
+          and len(vm["psbt E control block (0xe2) when W requested"]["expected"]["e_exposed"]) == 1)
+    check("honest W response exposes nothing", vm_ok_w(vm))
+    check("clean refusal of an E request clears the pending mark",
+          vm["psbt E request refused cleanly (no fields)"]["expected"]["e_exposed"] == [])
+    ve = vm["psbt E_SIG missing"]["args"]
+    rq_e = [None if r is None else dict(r, q=bytes.fromhex(r["q"])) for r in ve["request"]]
+    check("no answer to an E request leaves it exposed",
+          [q.hex() for q in host.e_exposed(rq_e, None, spent_of(ve["spent_outputs"]))]
+          == [r["q"] for r in ve["request"] if r is not None])
 
     # build_witness order
     check("witness E", host.build_witness("E", 0, b"c", b"s") == [b"s", b"c"])
