@@ -161,10 +161,11 @@ def bech32m_v3(hrp, prog):
     return hrp + "1" + "".join(CH[d] for d in data + [pm >> 5 * (5 - i) & 31 for i in range(6)])
 
 
-def vector(seed, index, h=2, change=0, account=0, coin=0):
-    """A wallet W address. Every wallet W tree has height 1 to 24 (the single form is gone) and a certificate key last."""
+def vector(seed, index, h=2, change=0, account=0, coin=0, block=None):
+    """A wallet W address. Every wallet W tree has height 1 to 24 (the single form is gone) and a certificate key last.
+    block: the epoch account's block level b' (section 1), between the account and the branch; None for an ordinary account."""
     assert 1 <= h <= 24
-    base = [QP, coin, account, change, index]
+    base = [QP, coin, account] + ([] if block is None else [block]) + [change, index]
     d = derive(seed, base + [0])
     s = derive(seed, base + [1]).to_bytes(32, "big")
     P = pmul(d)
@@ -175,27 +176,40 @@ def vector(seed, index, h=2, change=0, account=0, coin=0):
     content = tree_content(s, sibs, pt, h)
     hW = leaf(0xe4, content)
     q = branch(hE, sib(hW[:16]))
-    return {"seed": seed.hex(), "path": "m/%d'/%d'/%d'/%d'/%d'" % tuple(base), "h": h,
+    return {"seed": seed.hex(), "path": "m/" + "/".join("%d'" % x for x in base), "h": h,
             "E_pubkey": ser33(P).hex(), "gate_kappa": kappa.hex(), "E_control_block": (bytes([0xe3]) + kappa + hW[:16]).hex(), "W_content": content.hex(), "q": q.hex(),
             "address": bech32m_v3("bc" if coin == 0 else "tb", q)}
 
 
-def epoch_account(t0, v):
-    """Account of the epoch branch of day t0 for device index v (bip/qop-wallet.md section 1): 2^30 + 16 t0 + v."""
-    assert 0 <= t0 < 1 << 26 and 0 <= v < 16
-    return (1 << 30) + 16 * t0 + v
+def epoch_path(H, v, B0):
+    """The account and block levels of the epoch path m / QP' / coin' / (2^30 + 16 d + v)' / b' / branch' / index' of a restore
+    at block height H with device index v (bip/qop-wallet.md section 1): d = (H - B0) // 144 is the day, b = (H - B0) % 144 the
+    block of the day. Returns (account, b)."""
+    assert H >= B0 and 0 <= v < 16
+    d, b = divmod(H - B0, 144)
+    assert d < 1 << 26
+    return (1 << 30) + 16 * d + v, b
 
 
-def epoch_vector(seed, t0, v, h=2):
-    """The first address (receiving branch, index 0) of the epoch account of day t0 and device index v."""
-    out = vector(seed, 0, h=h, account=epoch_account(t0, v))
-    out.update({"t0": t0, "device_index": v, "account": epoch_account(t0, v)})
+def epoch_vector(seed, H, v, B0, h=2):
+    """The first address (receiving branch, index 0) of the epoch account of the restore at block H, device index v."""
+    account, b = epoch_path(H, v, B0)
+    out = vector(seed, 0, h=h, account=account, block=b)
+    out.update({"H": H, "B0": B0, "day": (H - B0) // 144, "block_of_day": b, "device_index": v, "account": account})
     return out
 
 
-def discovery_window(sweep_day):
-    """The 30 days up to and including the day of the sweep's block (bip/qop-wallet.md section 1)."""
-    return range(max(0, sweep_day - 29), sweep_day + 1)
+def is_height_lock(L, B0):
+    """A founding sweep's nLockTime names its restore block: a height lock (below 500,000,000) of B0 or more."""
+    return B0 <= L < 500_000_000
+
+
+def discovery_candidates(seed, L, B0, h=2):
+    """Index 0 of the epoch accounts (L, v) for the 16 device indices, keyed by program q, for a sweep whose nLockTime is L; empty
+    when L is not a height lock of B0 or more. The sweep's confirmation height plays no part: nothing limits how late it confirms."""
+    if not is_height_lock(L, B0):
+        return {}
+    return {bytes.fromhex(epoch_vector(seed, L, v, B0, h)["q"]): v for v in range(16)}
 
 
 def script_key(seed, index, h=0, account=0, coin=0):
@@ -321,6 +335,12 @@ def script_key_vectors(seed):
     return out
 
 
+# the epoch vectors: B0 is a test value; H1 and H2 are blocks b = 10 and b = 110 of day 12345, the third vector has device index 5
+EPOCH_B0 = 1_000_000
+EPOCH_H1 = EPOCH_B0 + 144 * 12345 + 10
+EPOCH_H2 = EPOCH_B0 + 144 * 12345 + 110
+
+
 if __name__ == "__main__":
     seed = bytes.fromhex("000102030405060708090a0b0c0d0e0f")       # BIP 32 test vector 1 seed
     seed2 = bytes.fromhex("fffcf9f6f3f0edeae7e4e1dedbd8d5d2cfccc9c6c3c0bdbab7b4b1aeaba8a5a2"
@@ -329,14 +349,15 @@ if __name__ == "__main__":
     # and branch 3' holds h = 3
     out = {"addresses": [vector(seed, 0, h=2), vector(seed, 1, h=2), vector(seed, 0, h=2, change=1),
                          vector(seed, 1, h=2, change=1), vector(seed, 0, h=2, coin=1), vector(seed, 0, h=3, change=3)],
-           "epoch": [epoch_vector(seed, 12345, 0), epoch_vector(seed, 12345, 5)],
+           "epoch": [epoch_vector(seed, EPOCH_H1, 0, EPOCH_B0), epoch_vector(seed, EPOCH_H2, 0, EPOCH_B0),
+                     epoch_vector(seed, EPOCH_H1, 5, EPOCH_B0)],
            "script_keys": script_key_vectors(seed),
            "qoptr": qoptr_examples(seed, seed2)}
     json.dump(out, open(os.path.join(VEC, "wallet_vectors.json"), "w"), indent=1)
     for v in out["addresses"]:
         print(v["path"], "h=%d" % v["h"], v["address"])
     for v in out["epoch"]:
-        print("epoch t0=%d v=%d" % (v["t0"], v["device_index"]), v["path"], v["address"])
+        print("epoch H=%d v=%d" % (v["H"], v["device_index"]), v["path"], v["address"])
     for v in out["script_keys"]:
         print(v["path"], "h=%d" % v["h"], v["key"])
     for k, v in out["qoptr"].items():

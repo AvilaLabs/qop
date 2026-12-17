@@ -56,11 +56,14 @@ def e_leaf_for(P33, kappa):
     return leaf_hash(0xE2, P33 + gate_hash(kappa))
 
 
-def sign_e(sk, c, m, hash_type=0x00):
+def sign_e(sk, c, m, hash_type=0x00, aux=None):
     """Recoverable Schnorr: R even-y, s = k + e*sk, e = H(R_x || ser(c~) || m), c~ = c with the gate replaced by its hash
-    (c is the control block as it appears in the witness)."""
+    (c is the control block as it appears in the witness). aux: 32 bytes of fresh randomness for the nonce, as BIP 340's
+    aux_rand; the founding sweep of a restore signs with it so that two devices building the same transaction in the same
+    block produce different bytes (bip/qop-wallet.md section 1). Without it the nonce is deterministic, as for the vectors."""
     c = e_control(c)[0]
-    k = int.from_bytes(tagged_hash("QOPref/nonce", sk.to_bytes(32, "big") + ser(c) + m), "big") % N
+    k = int.from_bytes(tagged_hash("QOPref/nonce", sk.to_bytes(32, "big") + ser(c) + m) if aux is None
+                       else tagged_hash("QOPref/nonceaux", sk.to_bytes(32, "big") + ser(c) + m + aux), "big") % N
     R = pt_mul(k, G)
     if R[1] & 1:
         k = N - k

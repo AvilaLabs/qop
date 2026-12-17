@@ -39,6 +39,9 @@ The Bitcoin Core implementation is on branch `qop` of https://github.com/AvilaLa
 python3 reference/python/test_ref.py          # consensus vectors, both deployments
 python3 reference/python/test_host.py         # host check
 python3 reference/python/wallet_vectors_check.py
+python3 reference/python/test_device.py       # device header checks, date checks, restore and epoch rules
+python3 analysis/restore_model.py             # restore model checker, about two minutes, needs up to 8 GB
+python3 analysis/date_bound.py                # how stale a tip can be after the date check
 cd reference/rust && cargo test --release     # same vectors, independent verifier
 ```
 

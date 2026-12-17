@@ -57,36 +57,60 @@ for v in V["addresses"]:
         accept("%s W h=%d position %d" % (v["path"], h, j), tx, spent)
 
 
-# epoch accounts (section 1): account 2^30 + 16 t0 + v, index 0 of the receiving branch. Each is spent once through E, the same way
-# the other addresses are (the loop over V["addresses"] above does not include them, so their keys sign nowhere else).
+# epoch accounts (section 1): m / QP' / coin' / (2^30 + 16 d + v)' / b' / branch' / index', d = (H - B0) // 144 and b = (H - B0) % 144 for the
+# restore's block H. Index 0 of the receiving branch of each is spent once through E, the same way the other addresses are (the loop
+# over V["addresses"] above does not include them, so their keys sign nowhere else).
 seed0 = bytes.fromhex(V["addresses"][0]["seed"])
 for v in V["epoch"]:
-    assert v["account"] == (1 << 30) + 16 * v["t0"] + v["device_index"] and v["path"] == "m/%d'/0'/%d'/0'/0'" % (w.QP, v["account"])
-    assert w.vector(seed0, 0, h=v["h"], account=v["account"])["q"] == v["q"]
+    d_, b_ = divmod(v["H"] - v["B0"], 144)
+    assert (v["day"], v["block_of_day"]) == (d_, b_) and w.epoch_path(v["H"], v["device_index"], v["B0"]) == (v["account"], b_)
+    assert v["account"] == (1 << 30) + 16 * d_ + v["device_index"] and v["path"] == "m/%d'/0'/%d'/%d'/0'/0'" % (w.QP, v["account"], b_)
+    assert w.vector(seed0, 0, h=v["h"], account=v["account"], block=b_)["q"] == v["q"]
     d, s, hE, pt = keys_of(v)
     cE = bytes([0xe3]) + w.gate_of(s)[0] + w.leaf(0xe4, bytes.fromhex(v["W_content"]))[:16]
     assert cE.hex() == v["E_control_block"]
     spent = [(50000, b"\x53\x20" + bytes.fromhex(v["q"]))]
     tx = t.new_tx(1); m = t.m_of(tx, spent, 0, 0, None)
     tx.witnesses[0] = [qs.sign_e(d, cE, m), cE]
-    accept("epoch t0=%d v=%d E" % (v["t0"], v["device_index"]), tx, spent)
-assert [e["device_index"] for e in V["epoch"]] == [0, 5] and len({e["q"] for e in V["epoch"]}) == 2
+    accept("epoch H=%d v=%d E" % (v["H"], v["device_index"]), tx, spent)
+e1, e2, e5 = V["epoch"]
+B0 = e1["B0"]
+# two blocks of one day and two device indices at one block all give different accounts and addresses
+assert (e1["H"], e1["device_index"], e2["H"], e2["device_index"], e5["H"], e5["device_index"]) == (
+    w.EPOCH_H1, 0, w.EPOCH_H2, 0, w.EPOCH_H1, 5)
+assert e1["day"] == e2["day"] == e5["day"] and e1["block_of_day"] != e2["block_of_day"]
+assert len({e["q"] for e in V["epoch"]}) == 3 and len({e["path"] for e in V["epoch"]}) == 3
+# the account stays below 2^31 at the largest day the path allows
+assert w.epoch_path(B0 + 144 * ((1 << 26) - 1) + 143, 15, B0) == ((1 << 31) - 1, 143)
+for bad in ((B0 - 1, 0), (B0, 16), (B0, -1), (B0 + 144 * (1 << 26), 0)):
+    try:
+        w.epoch_path(bad[0], bad[1], B0)
+    except AssertionError:
+        continue
+    raise AssertionError("epoch_path accepted %r" % (bad,))
 
-# discovery: a sweep from a known address pays the index-0 address of device index 5 on day t0; a later restore sees it in a block of
-# day t0 + 10, derives the 480 index-0 addresses of the 30 days up to that day for all 16 device indices, and matches the output
-e5 = V["epoch"][1]
-sweep_day = e5["t0"] + 10
-sweep_out = bytes.fromhex(e5["q"])
-cands = {}
-for t_ in w.discovery_window(sweep_day):
-    for v_ in range(16):
-        cands[bytes.fromhex(w.epoch_vector(seed0, t_, v_)["q"])] = (t_, v_)
-assert len(cands) == 480 and len(list(w.discovery_window(sweep_day))) == 30
+# discovery: the founding sweep's nLockTime is its restore block H, so a later restore that sees a sweep from a known address with
+# nLockTime L >= B0 derives index 0 of the epoch accounts (L, v) for v = 0..15, 16 addresses, and matches the sweep's outputs.
+sweep_out, sweep_lock = bytes.fromhex(e5["q"]), e5["H"]
+cands = w.discovery_candidates(seed0, sweep_lock, B0)
+assert len(cands) == 16
 found = cands.get(sweep_out)
-print("discovery: 480 addresses, sweep output matches", found)
-ok &= found == (e5["t0"], 5)
-# the window is 30 days: a sweep in a block 30 days after t0 is outside the reach of t0
-assert e5["t0"] in w.discovery_window(e5["t0"] + 29) and e5["t0"] not in w.discovery_window(e5["t0"] + 30)
+print("discovery: 16 addresses, sweep output matches device index", found)
+ok &= found == 5
+# a sweep that paid some other address (an ordinary payment with a height lock) finds nothing among the 16
+assert bytes.fromhex(V["addresses"][0]["q"]) not in cands
+# a sweep whose locktime is not a restore height finds nothing: the same output under L + 1 (the next block) or L - 1 matches no candidate
+for L in (sweep_lock + 1, sweep_lock - 1, B0, B0 + 12345):
+    assert sweep_out not in w.discovery_candidates(seed0, L, B0), L
+# a locktime below B0, a time lock (500,000,000 and above) and zero are not restore heights: no candidates at all
+for L in (0, B0 - 1, 500_000_000, 1_700_000_000):
+    assert w.discovery_candidates(seed0, L, B0) == {}, L
+# no 30-day limit: discovery reads the sweep's locktime only, so a sweep confirmed 100,000 blocks (about 2 years) after H is found as before
+late_confirmation_height = sweep_lock + 100_000
+assert w.discovery_candidates(seed0, sweep_lock, B0).get(sweep_out) == 5 and late_confirmation_height - sweep_lock > 30 * 144
+# a sweep from the founding block of another day's account is found under its own lock only
+assert bytes.fromhex(e1["q"]) in w.discovery_candidates(seed0, e1["H"], B0)
+assert bytes.fromhex(e1["q"]) not in w.discovery_candidates(seed0, e2["H"], B0)
 
 
 def tapleaf_spend(name, q, script, sibling, signers):
